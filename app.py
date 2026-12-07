@@ -939,6 +939,24 @@ def wait_for_existing_window(find, timeout=5):
 def bring_existing_window_to_front():
     """已经开着一个时：把它的窗口调到最前面（用户主动双击启动，属于正常激活）；
     如果窗口所在的显示器已断开（窗口在所有屏幕之外），先挪回主屏幕。"""
+    if sys.platform == "darwin":
+        try:
+            import os
+            import AppKit
+            own_pid = os.getpid()
+            for running in AppKit.NSWorkspace.sharedWorkspace().runningApplications():
+                if int(running.processIdentifier()) == own_pid:
+                    continue
+                name = str(running.localizedName() or "")
+                bid = str(running.bundleIdentifier() or "")
+                if "apbettermap" in name.casefold() or "apbettermap" in bid.casefold():
+                    running.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
+                    return
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    if sys.platform != "win32":
+        return
     import ctypes
     from ctypes import wintypes as w
     user = ctypes.windll.user32
@@ -976,10 +994,24 @@ def main():
 
 
 def show_startup_error(error):
-    import ctypes
-    ctypes.windll.user32.MessageBoxW(
-        None, f"蓝原更好的地图启动失败：{error}，详见 logs\\bsm.log",
-        "蓝原更好的地图", 0x10)
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            None, f"蓝原更好的地图启动失败：{error}，详见 logs\\bsm.log",
+            "蓝原更好的地图", 0x10)
+        return
+    message = f"蓝原更好的地图启动失败：{error}，详见 {ROOT / 'logs' / 'bsm.log'}"
+    if sys.platform == "darwin":
+        try:
+            import subprocess
+            escaped = message.replace("\\", "\\\\").replace('"', '\\"')
+            subprocess.run(
+                ["osascript", "-e", f'display alert "蓝原更好的地图" message "{escaped}" as critical'],
+                timeout=15, check=False)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    print(message, file=sys.stderr)
 
 
 def acquire_instance_mutex(kernel):
@@ -990,18 +1022,50 @@ def acquire_instance_mutex(kernel):
     return mutex, error == 183
 
 
+def _acquire_posix_instance_lock():
+    import fcntl
+    import tempfile
+    candidates = [ROOT / ".instance.lock", Path(tempfile.gettempdir()) / "APbetterMap.single.lock"]
+    for lock_path in candidates:
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            stream = open(lock_path, "a+", encoding="utf-8")
+        except OSError:
+            continue
+        try:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return stream, False
+        except BlockingIOError:
+            stream.close()
+            return None, True
+        except OSError:
+            stream.close()
+            return None, False
+    return None, False
+
+
 def run_window():
-    import ctypes
-    from ctypes import wintypes as w
-    kernel = ctypes.windll.kernel32
-    kernel.CreateMutexW.restype = w.HANDLE
-    _mutex, exists = acquire_instance_mutex(kernel)
-    if exists:
-        kernel.CloseHandle(w.HANDLE(_mutex))
-        bring_existing_window_to_front()
-        return
+    kernel = None
+    _mutex = None
+    _lock_stream = None
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes as w
+        kernel = ctypes.windll.kernel32
+        kernel.CreateMutexW.restype = w.HANDLE
+        _mutex, exists = acquire_instance_mutex(kernel)
+        if exists:
+            kernel.CloseHandle(w.HANDLE(_mutex))
+            bring_existing_window_to_front()
+            return
+    else:
+        _lock_stream, exists = _acquire_posix_instance_lock()
+        if exists:
+            bring_existing_window_to_front()
+            return
     startup_error = None
     try:
+        ROOT.mkdir(parents=True, exist_ok=True)
         with TemporaryFile(dir=ROOT):
             pass
         setup_logging(console=sys.stderr is not None)
@@ -1019,20 +1083,30 @@ def run_window():
     try:
         from bsm.capture import foreground
         previous = foreground()  # 启动前的前台窗口（通常是游戏），稍后还给它
-        try:  # 让任务栏显示本软件自己的图标，而不是 Python 的
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("APbetterMap")
-        except (AttributeError, OSError):
-            pass
+        if sys.platform == "win32":
+            try:  # 让任务栏显示本软件自己的图标，而不是 Python 的
+                import ctypes
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("APbetterMap")
+            except (AttributeError, OSError):
+                pass
         root = tk.Tk()
         root.withdraw()
         from bsm.mapdata import RESOURCES
-        icon = RESOURCES / "assets" / "app.ico"
-        if icon.exists():
-            try:
-                root.iconbitmap(default=str(icon))
-            except tk.TclError:
-                logging.warning("无法设置窗口图标", exc_info=True)
+        if sys.platform == "darwin":
+            icon_png = RESOURCES / "assets" / "app.png"
+            if icon_png.exists():
+                try:
+                    root._app_icon = tk.PhotoImage(file=str(icon_png))
+                    root.iconphoto(True, root._app_icon)
+                except tk.TclError:
+                    logging.warning("无法设置 macOS 窗口图标", exc_info=True)
+        else:
+            icon = RESOURCES / "assets" / "app.ico"
+            if icon.exists():
+                try:
+                    root.iconbitmap(default=str(icon))
+                except tk.TclError:
+                    logging.warning("无法设置窗口图标", exc_info=True)
         worker = LiveWorker(float(settings["hz"]),
                             None if settings["region"] == "auto" else settings["region"])
         worker.prefer = settings.get("last_region")  # 先加载上次所在的区域
@@ -1051,7 +1125,14 @@ def run_window():
     finally:
         hotkey.stop()
         done_hotkey.stop()
-        kernel.CloseHandle(w.HANDLE(_mutex))
+        if kernel is not None and _mutex:
+            from ctypes import wintypes as w
+            kernel.CloseHandle(w.HANDLE(_mutex))
+        if _lock_stream is not None:
+            try:
+                _lock_stream.close()
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

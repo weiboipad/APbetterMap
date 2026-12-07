@@ -1,9 +1,10 @@
-"""Player-centered Windows overlay and physical-pixel placement."""
+"""Player-centered overlay (Win32 layered window on Windows, NSWindow on macOS)."""
 import re
 import ctypes as c
 import math
 from ctypes import wintypes as w
 import logging
+import sys
 from time import perf_counter
 import tkinter as tk
 from tkinter import font
@@ -15,7 +16,7 @@ from .hotkey import hotkey_hint
 from .mapdata import REGIONS
 from .render import (LEGACY_PIN_STYLE, PresetOverlayViewport, SpawnViewport, pin,
                      player_marker, screen_point, viewport_image)
-from .theme import C
+from .theme import C, UI_FONT
 
 TRANSPARENT, TOPMOST, TOOLWINDOW, LAYERED, NOACTIVATE = 0x20, 0x8, 0x80, 0x80000, 0x08000000
 NO_ACTIVATE_POS = 0x0010 | 0x0200  # SWP_NOACTIVATE | SWP_NOOWNERZORDER
@@ -56,6 +57,13 @@ def screen_to_relative(position, client):
 
 
 def monitor_work_area(hwnd):
+    if sys.platform == "darwin":
+        client = capture.window_client(hwnd)
+        if client and hasattr(capture, "mac_screen_for_rect"):
+            screen = capture.mac_screen_for_rect(*client)
+            if screen is not None:
+                return screen[2]
+        return None
     if not hasattr(capture, "monitor_from_window"):
         return None
     monitor = capture.monitor_from_window(hwnd, 2)
@@ -120,6 +128,8 @@ class OverlayWindow:
         self.pin_style = lambda: LEGACY_PIN_STYLE
         self.tracker_status = "等待地图"
         self.hwnd = self.window = self.rect = self.client = self.drag = None
+        self._nswindow = None
+        self._mac_drag_pos = None
         self.failed = False
         self.overlap = self.affinity_error = False
         self.last_input = 0
@@ -138,23 +148,30 @@ class OverlayWindow:
         window.withdraw()
         window.overrideredirect(True)
         window.title("APbetterMap · 悬浮小地图")
-        window.wm_attributes("-toolwindow", True, "-topmost", True, "-alpha", .85)
+        if sys.platform == "darwin":
+            window.wm_attributes("-topmost", True, "-alpha", .85)
+        else:
+            window.wm_attributes("-toolwindow", True, "-topmost", True, "-alpha", .85)
         canvas = self.canvas = tk.Canvas(window, bg=C.CANVAS, highlightthickness=0, takefocus=False)
         canvas.pack(fill="both", expand=True)
         self.map_item = canvas.create_image(0, 0, anchor="nw")
         self.border = canvas.create_rectangle(0, 0, 0, 0, width=2)
         self.status_bg = canvas.create_rectangle(0, 0, 0, 0, width=0)
-        self.status = canvas.create_text(0, 0, anchor="nw", font=("Microsoft YaHei UI", 9))
+        self.status = canvas.create_text(0, 0, anchor="nw", font=(UI_FONT, 9))
         self.hint_bg = canvas.create_rectangle(0, 0, 0, 0, width=0)
-        self.hint = canvas.create_text(0, 0, anchor="sw", justify="left", font=("Microsoft YaHei UI", 9))
+        self.hint = canvas.create_text(0, 0, anchor="sw", justify="left", font=(UI_FONT, 9))
         self.grip = canvas.create_line(0, 0, 0, 0, width=2)
         self.keys_bg = canvas.create_rectangle(0, 0, 0, 0, width=0)
-        self.keys_font = font.Font(canvas, family="Microsoft YaHei UI", size=8)
+        self.keys_font = font.Font(canvas, family=UI_FONT, size=8)
         self.keys_text = canvas.create_text(0, 0, anchor="sw", font=self.keys_font)
 
         self.toast_bg = canvas.create_rectangle(0, 0, 0, 0, width=0, state="hidden")
         self.toast_text = canvas.create_text(0, 0, justify="center", state="hidden",
-                                             font=("Microsoft YaHei UI", 9))
+                                             font=(UI_FONT, 9))
+
+        if sys.platform == "darwin":
+            self._create_macos(window, canvas)
+            return
 
         # Tk_MapWindow creates the native wrapper and leaves it hidden in WithdrawnState.
         version = tk.TkVersion
@@ -182,6 +199,69 @@ class OverlayWindow:
         self.apply_style()
         self.install_mouse_handler(window.winfo_id(), canvas.winfo_id())
         self.apply_opacity()
+
+    def _create_macos(self, window, canvas):
+        import AppKit
+        app = AppKit.NSApp()
+        before = {int(win.windowNumber()) for win in (app.windows() if app else ())}
+        window.geometry("200x200+-10000+-10000")
+        window.deiconify()
+        window.update_idletasks()
+        window.update()
+        nswin = None
+        if app is not None:
+            for win in app.windows():
+                if str(win.title() or "") == "APbetterMap · 悬浮小地图":
+                    nswin = win
+                    break
+            if nswin is None:
+                for win in app.windows():
+                    if int(win.windowNumber()) not in before:
+                        nswin = win
+                        break
+        if nswin is None:
+            raise RuntimeError("无法初始化 macOS 悬浮窗")
+        nswin.setLevel_(AppKit.NSFloatingWindowLevel)
+        nswin.setHidesOnDeactivate_(False)
+        nswin.setHasShadow_(False)
+        nswin.setCollectionBehavior_(
+            AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
+            | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
+            | AppKit.NSWindowCollectionBehaviorStationary
+        )
+        nswin.orderOut_(None)
+        self._nswindow = nswin
+        self.hwnd = int(nswin.windowNumber())
+        self.apply_style()
+        self.apply_opacity()
+
+        def on_press(event):
+            if self.editing and self.shown and self.rect:
+                x, y, width, height = self.rect
+                resize = event.x >= width - 20 and event.y >= height - 20
+                self.drag = (event.x_root - x, event.y_root - y, width, height, resize)
+                self.drag_cursor = (event.x_root, event.y_root)
+                self._mac_drag_pos = (event.x_root, event.y_root)
+                self.last_input = perf_counter()
+
+        def on_motion(event):
+            if self.drag:
+                self._mac_drag_pos = (event.x_root, event.y_root)
+                self.last_input = perf_counter()
+
+        def on_release(_event):
+            self.drag = None
+            self._mac_drag_pos = None
+
+        def on_wheel(event):
+            if self.editing and self.shown and event.delta:
+                self.wheel_delta += 120 if event.delta > 0 else -120
+                self.last_input = perf_counter()
+
+        canvas.bind("<ButtonPress-1>", on_press)
+        canvas.bind("<B1-Motion>", on_motion)
+        canvas.bind("<ButtonRelease-1>", on_release)
+        canvas.bind("<MouseWheel>", on_wheel)
 
     def install_mouse_handler(self, *children):
         # Handle presses before Tk's implicit pointer grab. Poll only during a local drag.
@@ -221,6 +301,10 @@ class OverlayWindow:
                 raise RuntimeError("无法初始化悬浮窗鼠标交互")
 
     def apply_style(self):
+        if sys.platform == "darwin":
+            if self._nswindow is not None:
+                self._nswindow.setIgnoresMouseEvents_(not self.editing)
+            return
         wanted = overlay_style(self.get_style(self.hwnd, -20), self.editing)
         self.set_style(self.hwnd, -20, wanted)
         if self.get_style(self.hwnd, -20) != wanted:
@@ -237,6 +321,7 @@ class OverlayWindow:
         self.last_input = now
         if not editing:
             self.drag = None
+            self._mac_drag_pos = None
             self.wheel_delta = 0
         if self.hwnd:
             self.apply_style()
@@ -244,10 +329,15 @@ class OverlayWindow:
 
     def hide(self):
         if self.shown:
-            capture.show_window(self.hwnd, 0)
+            if sys.platform == "darwin":
+                if self._nswindow is not None:
+                    self._nswindow.orderOut_(None)
+            else:
+                capture.show_window(self.hwnd, 0)
             self.shown = False
             self.shown_game = None
         self.drag = None
+        self._mac_drag_pos = None
         self.wheel_delta = 0
 
     def edit_input(self, now):
@@ -259,23 +349,29 @@ class OverlayWindow:
             self.changed()
         if not self.drag:
             return
-        if not capture._key_state(1) & 0x8000:
-            self.drag = None
-            return
-        point = w.POINT()
-        if not self.cursor(c.byref(point)):
-            return
-        if self.drag_cursor != (point.x, point.y):
-            self.drag_cursor = (point.x, point.y)
+        if sys.platform == "darwin":
+            if not self._mac_drag_pos:
+                return
+            px, py = self._mac_drag_pos
+        else:
+            if not capture._key_state(1) & 0x8000:
+                self.drag = None
+                return
+            point = w.POINT()
+            if not self.cursor(c.byref(point)):
+                return
+            px, py = point.x, point.y
+        if self.drag_cursor != (px, py):
+            self.drag_cursor = (px, py)
             self.last_input = now
         ox, oy, width, height, resize = self.drag
         if resize:
             x, y = self.rect[:2]
             left, top, cw, ch = self.client
             x, y = min(max(x, left), left+max(0, cw-160)), min(max(y, top), top+max(0, ch-160))
-            rect = x, y, min(left+cw-x, point.x-x+width-ox), min(top+ch-y, point.y-y+height-oy)
+            rect = x, y, min(left+cw-x, px-x+width-ox), min(top+ch-y, py-y+height-oy)
         else:
-            rect = point.x-ox, point.y-oy, width, height
+            rect = px-ox, py-oy, width, height
         rect = clamp_rect(rect, self.client, self.work_area)
         if rect is None:
             return
@@ -319,28 +415,39 @@ class OverlayWindow:
             roi = None
         if self.hwnd and self.affinity != cfg["exclude_capture"]:
             self.affinity = cfg["exclude_capture"]
-            self.affinity_error = not self.set_affinity(self.hwnd, 0x11 if self.affinity else 0)
+            if sys.platform == "darwin" and self._nswindow is not None:
+                import AppKit
+                sharing = AppKit.NSWindowSharingNone if self.affinity else AppKit.NSWindowSharingReadOnly
+                self._nswindow.setSharingType_(sharing)
+                self.affinity_error = False
+            elif hasattr(self, "set_affinity"):
+                self.affinity_error = not self.set_affinity(self.hwnd, 0x11 if self.affinity else 0)
         self.overlap = intersects_roi(rect, roi) and (not cfg["exclude_capture"] or self.affinity_error)
         if not show:
             return
         self.apply_opacity()
         if rect != self.rect or not self.shown:
-            if self.rect is None or rect[2:] != self.rect[2:]:
-                self.window.geometry(f"{rect[2]}x{rect[3]}")
-            first_show = not self.shown
-            before = capture.foreground() if first_show else None
-            if not self.position(self.hwnd, -1, *rect, NO_ACTIVATE_POS | 0x0040):
-                return
-            # Tk handles a native show as a state transition and may ignore its size.
-            if first_show:
-                self.position(self.hwnd, -1, *rect, NO_ACTIVATE_POS)
-                after = capture.foreground()
-                if before != after and after == self.hwnd:
-                    logging.error("显示悬浮窗时前台窗口发生变化")
-                if self.affinity and self.affinity_error:
-                    self.affinity_error = not self.set_affinity(self.hwnd, 0x11)
-                    self.overlap = intersects_roi(rect, roi) and self.affinity_error
-            self.rect, self.shown = rect, True
+            if sys.platform == "darwin" and self._nswindow is not None:
+                self.window.geometry(f"{rect[2]}x{rect[3]}+{rect[0]}+{rect[1]}")
+                self._nswindow.orderFrontRegardless()
+                self.rect, self.shown = rect, True
+            else:
+                if self.rect is None or rect[2:] != self.rect[2:]:
+                    self.window.geometry(f"{rect[2]}x{rect[3]}")
+                first_show = not self.shown
+                before = capture.foreground() if first_show else None
+                if not self.position(self.hwnd, -1, *rect, NO_ACTIVATE_POS | 0x0040):
+                    return
+                # Tk handles a native show as a state transition and may ignore its size.
+                if first_show:
+                    self.position(self.hwnd, -1, *rect, NO_ACTIVATE_POS)
+                    after = capture.foreground()
+                    if before != after and after == self.hwnd:
+                        logging.error("显示悬浮窗时前台窗口发生变化")
+                    if self.affinity and self.affinity_error:
+                        self.affinity_error = not self.set_affinity(self.hwnd, 0x11)
+                        self.overlap = intersects_roi(rect, roi) and self.affinity_error
+                self.rect, self.shown = rect, True
         if self.shown_game != hwnd:
             self.shown_game = hwnd
             self.hotkey_hint_until = now + 5

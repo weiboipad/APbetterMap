@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import dataclass
 import logging
 import re
+import sys
 from threading import Lock
 from time import monotonic
 
@@ -40,6 +41,20 @@ class WinOcr:
             return None
         if self._engine is not None:
             return self._engine
+        if sys.platform == "darwin":
+            try:
+                import objc
+                import Quartz
+                import Vision
+                self._vision = objc, Quartz, Vision
+                self._engine = "vision"
+                self._failed = False
+                self._recognize_failures = 0
+                self.notice = None
+                return self._engine
+            except Exception:  # noqa: BLE001
+                self.disable("无法启动 macOS Vision 中文 OCR")
+                return None
         try:
             from winrt.windows.globalization import Language
             from winrt.windows.media.ocr import OcrEngine
@@ -83,6 +98,47 @@ class WinOcr:
     async def _read(self, engine, bitmap):
         return await engine.recognize_async(bitmap)
 
+    def _recognize_vision(self, bgr):
+        objc, Quartz, Vision = self._vision
+        h, w = bgr.shape[:2]
+        if h < 120:
+            scale = 2 if h >= 60 else 3
+            bgr = cv2.resize(bgr, (w * scale, h * scale), interpolation=cv2.INTER_CUBIC)
+            h, w = bgr.shape[:2]
+        if max(h, w) > 4096:
+            scale = 4096 / max(h, w)
+            w, h = max(1, round(w * scale)), max(1, round(h * scale))
+            bgr = cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA)
+        rgba = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGBA)
+        raw = rgba.tobytes()
+        with objc.autorelease_pool():
+            provider = Quartz.CGDataProviderCreateWithData(None, raw, len(raw), None)
+            cs = Quartz.CGColorSpaceCreateDeviceRGB()
+            flags = Quartz.kCGImageAlphaPremultipliedLast | Quartz.kCGBitmapByteOrder32Big
+            cgimg = Quartz.CGImageCreate(
+                w, h, 8, 32, w * 4, cs, flags, provider, None, False, Quartz.kCGRenderingIntentDefault)
+            if cgimg is None:
+                raise RuntimeError("CGImageCreate 返回空")
+            req = Vision.VNRecognizeTextRequest.alloc().init()
+            req.setRecognitionLanguages_(["zh-Hans", "en-US"])
+            req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+            req.setUsesLanguageCorrection_(False)
+            handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(cgimg, None)
+            ok, err = handler.performRequests_error_([req], None)
+            if not ok:
+                raise RuntimeError(str(err) if err is not None else "Vision OCR 失败")
+            observations = list(req.results() or [])
+            observations.sort(key=lambda obs: (
+                -round(float(obs.boundingBox().origin.y), 2),
+                float(obs.boundingBox().origin.x),
+            ))
+            lines = []
+            for obs in observations:
+                candidates = obs.topCandidates_(1)
+                if candidates:
+                    lines.append(str(candidates[0].string()).replace(" ", ""))
+            return " ".join(lines)
+
     def recognize(self, bgr):
         if bgr is None or bgr.size == 0:
             return ""
@@ -91,25 +147,28 @@ class WinOcr:
             if engine is None:
                 return ""
             try:
-                h, w = bgr.shape[:2]
-                if h < 120:
-                    scale = 2 if h >= 60 else 3
-                    bgr = cv2.resize(bgr, (w * scale, h * scale), interpolation=cv2.INTER_CUBIC)
+                if engine == "vision":
+                    text = self._recognize_vision(bgr)
+                else:
                     h, w = bgr.shape[:2]
-                limit = type(engine).max_image_dimension
-                if max(h, w) > limit:
-                    scale = limit / max(h, w)
-                    w, h = max(1, round(w * scale)), max(1, round(h * scale))
-                    bgr = cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA)
-                bgra = cv2.cvtColor(bgr, cv2.COLOR_BGR2BGRA)
-                buf = self._buffer.create_from_byte_array(bgra.tobytes())
-                bitmap, pixel_format, alpha = self._bitmap
-                with bitmap.create_copy_from_buffer(buf, pixel_format, w, h, alpha) as bmp:
-                    result = asyncio.run(self._read(engine, bmp))
-                text = " ".join(line.text.replace(" ", "") for line in result.lines)
+                    if h < 120:
+                        scale = 2 if h >= 60 else 3
+                        bgr = cv2.resize(bgr, (w * scale, h * scale), interpolation=cv2.INTER_CUBIC)
+                        h, w = bgr.shape[:2]
+                    limit = type(engine).max_image_dimension
+                    if max(h, w) > limit:
+                        scale = limit / max(h, w)
+                        w, h = max(1, round(w * scale)), max(1, round(h * scale))
+                        bgr = cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA)
+                    bgra = cv2.cvtColor(bgr, cv2.COLOR_BGR2BGRA)
+                    buf = self._buffer.create_from_byte_array(bgra.tobytes())
+                    bitmap, pixel_format, alpha = self._bitmap
+                    with bitmap.create_copy_from_buffer(buf, pixel_format, w, h, alpha) as bmp:
+                        result = asyncio.run(self._read(engine, bmp))
+                    text = " ".join(line.text.replace(" ", "") for line in result.lines)
             except Exception:  # noqa: BLE001
                 if self._recognize_failures == 0:
-                    logging.exception("Windows OCR 识别失败")
+                    logging.exception("OCR 识别失败")
                 self._recognize_failures += 1
                 if self._recognize_failures >= 5:
                     self.disable()

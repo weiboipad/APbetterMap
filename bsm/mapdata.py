@@ -14,9 +14,15 @@ import numpy as np
 
 from .imageio import atomic_write, imread_any as read_image, imwrite_any
 
-# 可写数据目录：源码运行时是项目根目录；打包成 exe 后是 exe 所在目录（设置、缓存、用户数据都放这里）。
-ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
-        else Path(__file__).resolve().parents[1])
+# 可写数据目录：源码运行时是项目根目录；Windows 打包后是 exe 所在目录；
+# macOS .app 打包后放入用户可写的 Application Support 目录，避免 .app 包内只读/签名失效。
+if getattr(sys, "frozen", False):
+    if sys.platform == "darwin":
+        ROOT = Path.home() / "Library" / "Application Support" / "APbetterMap"
+    else:
+        ROOT = Path(sys.executable).resolve().parent
+else:
+    ROOT = Path(__file__).resolve().parents[1]
 # 只读资源目录（图标等）：打包后在 PyInstaller 的解包目录里。
 RESOURCES = Path(getattr(sys, "_MEIPASS", ROOT))
 REGIONS = {"xysg": "新芽山谷", "fls": "弗利斯城邦", "xll": "夏露露村"}

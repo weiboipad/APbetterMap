@@ -5,6 +5,7 @@ from io import BytesIO
 import os
 from pathlib import Path
 import stat
+import sys
 from time import monotonic
 from uuid import UUID
 
@@ -34,6 +35,10 @@ class Candidate:
 
 
 def _user_folders():
+    if sys.platform != "win32":
+        for name, _ in KNOWN_FOLDERS:
+            yield Path.home() / name
+        return
     for name, guid in KNOWN_FOLDERS:
         value = ctypes.c_wchar_p()
         try:
@@ -55,11 +60,13 @@ CLOUD_ONLY = 0x00040000 | 0x00400000  # FILE_ATTRIBUTE_RECALL_ON_OPEN | RECALL_O
 def _plain_stat(path, matches):
     try:
         info = path.lstat() if isinstance(path, Path) else path.stat(follow_symlinks=False)
+        reparse_mount = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+        offline_attr = getattr(stat, "FILE_ATTRIBUTE_OFFLINE", 0)
         # Redirected Desktop may contain locally available OneDrive folders.
         if (matches(info.st_mode)
-                and getattr(info, "st_reparse_tag", 0) != stat.IO_REPARSE_TAG_MOUNT_POINT
+                and (reparse_mount is None or getattr(info, "st_reparse_tag", 0) != reparse_mount)
                 # OneDrive「仅联机」占位文件一读就会去云端下载，扫描旧进度时跳过。
-                and not getattr(info, "st_file_attributes", 0) & (stat.FILE_ATTRIBUTE_OFFLINE | CLOUD_ONLY)):
+                and not getattr(info, "st_file_attributes", 0) & (offline_attr | CLOUD_ONLY)):
             return info
     except OSError:
         pass

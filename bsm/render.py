@@ -459,10 +459,20 @@ def scale_pill(region, zoom, theme=None):  # theme 只用于区分缓存
 
 @lru_cache(maxsize=16)
 def ui_font(size):
-    try:
-        return ImageFont.truetype("msyh.ttc", size)
-    except OSError:
-        return ImageFont.load_default(size=size)
+    import sys
+    candidates = (
+        ("/System/Library/Fonts/Hiragino Sans GB.ttc",
+         "/System/Library/Fonts/STHeiti Medium.ttc",
+         "/System/Library/Fonts/PingFang.ttc",
+         "/Library/Fonts/Arial Unicode.ttf")
+        if sys.platform == "darwin" else ("msyh.ttc",)
+    )
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
 
 
 @lru_cache(maxsize=1)

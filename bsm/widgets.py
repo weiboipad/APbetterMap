@@ -1,10 +1,11 @@
 """Shared dark controls and sidebar row layout."""
 from dataclasses import dataclass
+import sys
 import tkinter as tk
 from tkinter import font, ttk
 
 from .poi import CATEGORIES, FALLBACK
-from .theme import C
+from .theme import C, UI_FONT
 
 SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, SPACE_XL = 4, 6, 8, 12, 16
 RADIUS_SM, RADIUS_MD, RADIUS_LG, RADIUS_CARD = 6, 8, 10, 12
@@ -21,7 +22,7 @@ def set_scale(value):
 
 def px(value):
     return value * SCALE
-FONT = ("Microsoft YaHei UI", 9)
+FONT = (UI_FONT, 9)
 GROUPS = (
     ("传送", None, "teleport-star teleport-simple", "飞空艇"),
     ("收集", None, "chest astraxiom wumi viewpoint reading",
@@ -213,7 +214,14 @@ class DarkList(ttk.Frame):
         c = self.canvas
         c.pack(fill="both", expand=True)
         c.bind("<Configure>", lambda _: self.paint())
-        c.bind("<MouseWheel>", lambda e: self.scroll("scroll", -int(e.delta/120)*3, "units"))
+        def on_wheel(event):
+            if not event.delta:
+                return
+            units = -event.delta if sys.platform == "darwin" else -int(event.delta / 120) * 3
+            if units:
+                self.scroll("scroll", units, "units")
+
+        c.bind("<MouseWheel>", on_wheel)
         c.bind("<Motion>", self.motion)
         c.bind("<Leave>", lambda _: self.leave())
         c.bind("<Button-1>", self.click)

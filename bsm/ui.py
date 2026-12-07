@@ -6,6 +6,7 @@ import logging
 import math
 import os
 from queue import Empty
+import sys
 from threading import Thread
 from time import perf_counter, time
 import tkinter as tk
@@ -19,7 +20,7 @@ from .capture import (ENGINE_CLASSES, GameWindowPreference, ancestor, browser_wi
                       game_window_choices, is_window, mouse_down, preferred_game_window, set_foreground,
                       show_window, suppress_startup_activation)
 from .config import save
-from .hotkey import GlobalHotkey, event_hotkey, hotkey_hint
+from .hotkey import GlobalHotkey, event_hotkey, hotkey_hint, tk_event_hotkey
 from .locator import FOG_STATE
 from .mapdata import clear_tiles, REGIONS, SIZE
 from . import migrate
@@ -38,7 +39,7 @@ from .store import (DRAW_COLORS, MAIN_OPACITY_MAX, MAIN_OPACITY_MIN, MAIN_OPACIT
                     copy_preset_strokes, decode_share_code, encode_share_code, load_route_presets,
                     read_route_file, shown_route_presets, toggle_route_preset, write_route_file)
 from .drawing import new_stroke
-from .theme import C, apply_theme, dark_title, recolor, set_noactivate, set_palette
+from .theme import C, UI_FONT, apply_theme, dark_title, recolor, set_noactivate, set_palette
 from .version import VERSION
 from . import widgets
 from .widgets import (DarkList, Pill, Row, SearchField, Segmented, StatusChip, layer_groups, rounded,
@@ -68,6 +69,20 @@ def geometry_on_screen(geometry):
     x, y = int(match[3].replace("+-", "-").lstrip("+")), int(match[4].replace("+-", "-").lstrip("+"))
     if match[3].startswith("-") and not match[3].startswith("+"):
         return True  # 从右边缘算起的位置（默认值），交给系统处理
+    if sys.platform == "darwin":
+        try:
+            from . import capture
+            screens = capture._mac_screens()
+            if not screens:
+                return True
+            r_left, r_top = x + 40, y + 10
+            r_right, r_bottom = x + min(width, 200), y + min(height, 60)
+            return any(
+                r_left < sx + sw and sx < r_right and r_top < sy + sh and sy < r_bottom
+                for _, (sx, sy, sw, sh), _ in screens
+            )
+        except Exception:  # noqa: BLE001
+            return True
     rect = w.RECT(x + 40, y + 10, x + min(width, 200), y + min(height, 60))  # 标题栏附近要能看到
     try:
         user = ctypes.windll.user32
@@ -353,7 +368,7 @@ class MapWindow:
         qualifier.tip = "点位来自游戏配置，可能有未开放的"
         qualifier.pack(side="right", before=self.status_label)
         self.update_link = tk.Label(status_bar, bg=C.STATUS, fg=C.ACCENT, cursor="hand2",
-                                    font=("Microsoft YaHei UI", 9, "underline"))
+                                    font=(UI_FONT, 9, "underline"))
         self.update_page = None
         self.update_link.bind("<Button-1>", lambda _: self.update_page and webbrowser.open(self.update_page))
         self.assets_offer = Pill(status_bar, self.place_assets_card, "下载点位", compact=True,
@@ -390,7 +405,7 @@ class MapWindow:
         self.scale_key = None
         self.tooltip_box = rounded(c, 0, 0, px(20), px(20), px(widgets.RADIUS_MD), fill=C.FIELD, outline=C.BORDER, state="hidden")
         self.tooltip = c.create_text(0, 0, fill=C.TEXT, anchor="nw", state="hidden",
-                                     font=("Microsoft YaHei UI", 10))
+                                     font=(UI_FONT, 10))
         self.menu = tk.Menu(c, tearoff=False, bg=C.FIELD, fg=C.TEXT, activebackground=C.SELECTED,
                             activeforeground=C.TEXT, relief="flat", borderwidth=1)
         self.menu.add_command(label="在此添加标记", command=self.add_here)
@@ -407,12 +422,20 @@ class MapWindow:
         c.bind("<Button-3>", self.right_click)
         c.bind("<B3-Motion>", self.pan_drag)
         c.bind("<ButtonRelease-3>", lambda _: setattr(self, "pan_origin", None))
+        if sys.platform == "darwin":
+            c.bind("<Button-2>", self.right_click)
+            c.bind("<B2-Motion>", self.pan_drag)
+            c.bind("<ButtonRelease-2>", lambda _: setattr(self, "pan_origin", None))
+            c.bind("<Control-Button-1>", self.right_click)
         c.bind("<Motion>", self.hover)
         c.bind("<Leave>", lambda _: self.hide_tooltip())
         root.bind("<Control-f>", self.focus_search)
         root.bind("<Escape>", self.close_floating_card, add="+")
-        root.bind("<Control-z>", lambda event: None if isinstance(event.widget, (tk.Entry, ttk.Entry))
-                  else self.undo_last())
+        undo_handler = lambda event: None if isinstance(event.widget, (tk.Entry, ttk.Entry)) else self.undo_last()
+        root.bind("<Control-z>", undo_handler)
+        if sys.platform == "darwin":
+            root.bind("<Command-f>", self.focus_search)
+            root.bind("<Command-z>", undo_handler)
         root.bind("<KeyPress-f>", self.follow_key)
         root.bind("<KeyPress-h>", self.hide_key)
         root.bind("<space>", self.done_space)
@@ -510,12 +533,12 @@ class MapWindow:
         head.pack(fill="x", padx=10, pady=(9, 4))
         self.detail_icon = tk.Label(head, bg=C.FIELD)
         self.detail_title = tk.Label(head, text="点击点位查看详情", bg=C.FIELD, fg=C.TEXT, anchor="w", justify="left",
-                                     font=("Microsoft YaHei UI", 10, "bold"), wraplength=px(268))
+                                     font=(UI_FONT, 10, "bold"), wraplength=px(268))
         self.detail_title.pack(side="left", fill="x", expand=True)
         self.detail_title.bind("<Configure>", lambda event: self.detail_title.configure(wraplength=event.width))
         self.detail = tk.StringVar()
         self.detail_text = tk.Label(card, textvariable=self.detail, bg=C.FIELD, fg=C.MUTED, anchor="w",
-                                    justify="left", font=("Microsoft YaHei UI", 9), wraplength=px(250))
+                                    justify="left", font=(UI_FONT, 9), wraplength=px(250))
         self.detail_actions = tk.Frame(card, bg=C.FIELD)
         self.done_button = Pill(self.detail_actions, self.toggle_selected, "标记完成", kind="primary",
                                 background=C.FIELD)
@@ -608,7 +631,7 @@ class MapWindow:
     def build_routes_tab(self):
         """「路线」页：我的路线（画线、导入导出、分享码）+ 预设路线。"""
         tab = self.routes_tab
-        ttk.Label(tab, text="我的路线", font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(tab, text="我的路线", font=(UI_FONT, 10, "bold")).pack(anchor="w")
         self.my_routes_info = ttk.Label(tab, style="Muted.TLabel", wraplength=px(250))
         self.my_routes_info.pack(anchor="w", pady=(0, 4))
         for buttons in (((self.toggle_draw_mode, "画线 / 编辑"), (self.import_route, "导入路线"),
@@ -623,7 +646,7 @@ class MapWindow:
                     self.route_draw_button = button
         ttk.Label(tab, text="短路线复制分享码；长路线请「导出路线」",
                   style="Muted.TLabel", wraplength=px(250)).pack(anchor="w", pady=(0, 8))
-        ttk.Label(tab, text="预设路线", font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(tab, text="预设路线", font=(UI_FONT, 10, "bold")).pack(anchor="w")
         ttk.Label(tab, text="点击路线名可叠加显示", style="Muted.TLabel",
                   wraplength=px(250)).pack(anchor="w")
         self.preset_canvas, scrollbar = self.scroll_canvas(tab)
@@ -648,7 +671,11 @@ class MapWindow:
 
     @staticmethod
     def scroll_canvas_by_wheel(canvas, event):
-        canvas.yview_scroll(-round(event.delta / 40), "units")
+        if sys.platform == "darwin":
+            units = -int(event.delta) if abs(event.delta) >= 1 else (-1 if event.delta > 0 else 1)
+        else:
+            units = -round(event.delta / 40)
+        canvas.yview_scroll(units, "units")
         return "break"
 
     def refresh_routes_ui(self):
@@ -679,7 +706,7 @@ class MapWindow:
                            highlightbackground=C.BORDER, padx=px(6), pady=px(3))
             row.pack(fill="x", padx=px(3), pady=px(2))
             name = ("✓ " if pid in shown else "") + route["name"]
-            title = tk.Label(row, text=name, font=("Microsoft YaHei UI", 10, "bold"), bg=background,
+            title = tk.Label(row, text=name, font=(UI_FONT, 10, "bold"), bg=background,
                              fg=C.TEXT, cursor="hand2", wraplength=px(252), takefocus=True)
             title.pack(anchor="w")
             detail = tk.Label(row, text=f"{route['author']} · {len(route['strokes'])} 条",
@@ -1279,7 +1306,7 @@ class MapWindow:
         details = (f"{candidate.folder}\n{candidate.done} 个完成记录 · {candidate.markers} 个自定义标记"
                    f" · {candidate.routes} 条路线 · {candidate.catches} 条抓捕")
         self.migration_detail = tk.Label(card, text=details, bg=C.CARD_ELEVATED, fg=C.MUTED, justify="left",
-                 font=("Microsoft YaHei UI", 10))
+                 font=(UI_FONT, 10))
         self.migration_detail.pack(anchor="w", pady=(px(6), 0))
         actions = tk.Frame(card, bg=C.CARD_ELEVATED)
         actions.pack(anchor="w", pady=(8, 0))
@@ -1901,7 +1928,7 @@ class MapWindow:
             return
         card = self.announcement_card = ttk.Frame(self.canvas, padding=(px(14), px(10)), relief="solid")
         ttk.Label(card, text=f"新版公告 · v{VERSION}",
-                  font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w")
+                  font=(UI_FONT, 11, "bold")).pack(anchor="w")
         actions = ttk.Frame(card)
         actions.pack(side="bottom", fill="x")
         content = ttk.Frame(card)
@@ -1916,16 +1943,16 @@ class MapWindow:
 
         def scroll_announcement(event):
             if event.delta:
-                lines = max(1, abs(event.delta) // 120) * 3
+                lines = max(1, abs(int(event.delta))) if sys.platform == "darwin" else max(1, abs(event.delta) // 120) * 3
                 message.yview_scroll(-lines if event.delta > 0 else lines, "units")
             return "break"
 
         for widget in (card, content, message, scroll, actions):
             widget.bind("<MouseWheel>", scroll_announcement)
-        message.tag_configure("group", font=("Microsoft YaHei UI", 15, "bold"), foreground=C.ACCENT,
+        message.tag_configure("group", font=(UI_FONT, 15, "bold"), foreground=C.ACCENT,
                               spacing1=px(2), spacing3=px(2))
         message.tag_configure("group_hint", foreground=C.MUTED)
-        message.tag_configure("heading", font=("Microsoft YaHei UI", 10, "bold"), spacing1=px(4))
+        message.tag_configure("heading", font=(UI_FONT, 10, "bold"), spacing1=px(4))
         message.insert("end", "反馈 QQ 群 697437136\n", "group")
         message.insert("end", "遇到问题请进群反馈，注明软件版本、游戏渠道、窗口模式和复现步骤。"
                               "可随时点击底部「保存诊断」并附上文件，发送前请检查个人信息。\n\n", "group_hint")
@@ -1989,6 +2016,15 @@ class MapWindow:
 
     def show(self, previous=None):
         previous = previous or foreground()
+        if sys.platform == "darwin":
+            self.root.deiconify()
+            self.root.update_idletasks()
+            dark_title(self.root.winfo_id(), C.name == "dark")
+            if previous and not mouse_down() and is_window(previous):
+                self.startup_guard_timer = self.root.after(
+                    120, lambda: set_foreground(previous) if is_window(previous) else None)
+            self.update_timer = self.root.after(8000, self.start_update_check)
+            return
         with suppress_startup_activation():
             self.root.update_idletasks()
             child = self.root.winfo_id()
@@ -2071,7 +2107,7 @@ class MapWindow:
             card = self.loading_card = self.floating_card()
             self.loading_title = self.floating_header(card, "", lambda: self.show_loading(None))
             self.loading_text = tk.Label(card, bg=C.CARD_ELEVATED, fg=C.MUTED, justify="left",
-                                         font=("Microsoft YaHei UI", 10), wraplength=360)
+                                         font=(UI_FONT, 10), wraplength=360)
             self.loading_text.pack(anchor="w", pady=(6, 0))
             self.loading_retry = Pill(card, self.worker.map_retry.set, "重试", background=C.CARD_ELEVATED)
         failed = text.startswith("地图文件读取失败")
@@ -2216,7 +2252,8 @@ class MapWindow:
         return min(SIZE, max(0, x)), min(SIZE, max(0, y))
 
     def wheel(self, event):
-        self.adjust_zoom(event.delta/120, (event.x, event.y))
+        steps = event.delta / 3 if sys.platform == "darwin" else event.delta / 120
+        self.adjust_zoom(steps, (event.x, event.y))
 
     def adjust_zoom(self, steps, anchor=None):
         old = self.view_zoom()
@@ -2362,7 +2399,7 @@ class MapWindow:
         header.pack(fill="x")
         Pill(header, close, "✕", compact=True, background=C.CARD_ELEVATED).pack(side="right")
         label = tk.Label(header, text=title, bg=C.CARD_ELEVATED, fg=C.TEXT, anchor="w",
-                         font=("Microsoft YaHei UI", 12, "bold"))
+                         font=(UI_FONT, 12, "bold"))
         label.pack(side="left", fill="x", expand=True)
         return label
 
@@ -2388,11 +2425,11 @@ class MapWindow:
         card = self.assets_card = self.floating_card()
         self.assets_title = self.floating_header(card, "", card.place_forget)
         self.assets_copy = tk.Label(card, bg=C.CARD_ELEVATED, fg=C.MUTED, justify="left", anchor="w",
-                                    font=("Microsoft YaHei UI", 9))
+                                    font=(UI_FONT, 9))
         self.assets_copy.pack(fill="x", pady=(4, 8))
         self.assets_bar = ttk.Progressbar(card, mode="determinate")
         self.assets_note = tk.Label(card, bg=C.CARD_ELEVATED, fg=C.TEXT, anchor="w",
-                                    font=("Microsoft YaHei UI", 9))
+                                    font=(UI_FONT, 9))
         self.assets_actions = tk.Frame(card, bg=C.CARD_ELEVATED)
         self.assets_actions.pack(fill="x")
         self.assets_download = Pill(self.assets_actions, self.start_assets, "下载素材", kind="primary")
@@ -2431,7 +2468,7 @@ class MapWindow:
     def build_lan_card(self):
         card = self.lan_card = tk.Frame(self.canvas, bg=C.PANEL, highlightbackground=C.BORDER,
                                         highlightthickness=1, padx=14, pady=10)
-        self.lan_title = tk.Label(card, bg=C.PANEL, fg=C.TEXT, font=("Microsoft YaHei UI", 13, "bold"))
+        self.lan_title = tk.Label(card, bg=C.PANEL, fg=C.TEXT, font=(UI_FONT, 13, "bold"))
         self.lan_title.pack(anchor="w")
         self.lan_links = tk.Frame(card, bg=C.PANEL)
         self.lan_links.pack(fill="x", pady=6)
@@ -2495,7 +2532,7 @@ class MapWindow:
         def label(parent, text=None, variable=None, muted=False, bold=False):
             return tk.Label(parent, text=text, textvariable=variable, bg=C.PANEL,
                             fg=C.MUTED if muted else C.TEXT, anchor="w", justify="left",
-                            font=("Microsoft YaHei UI", 13 if bold else 9, "bold" if bold else "normal"))
+                            font=(UI_FONT, 13 if bold else 9, "bold" if bold else "normal"))
 
         def row():
             frame = tk.Frame(body, bg=C.PANEL)
@@ -2587,7 +2624,7 @@ class MapWindow:
         def text(parent, value=None, variable=None, muted=False, reserve=0):
             label = tk.Label(parent, text=value, textvariable=variable, bg=C.CARD_ELEVATED,
                              fg=C.MUTED if muted else C.TEXT, justify="left",
-                             font=("Microsoft YaHei UI", 9 if muted else 10))
+                             font=(UI_FONT, 9 if muted else 10))
             card.wrap_labels.append((label, reserve))
             return label
 
@@ -2748,8 +2785,9 @@ class MapWindow:
             return
         if event.keysym == "Escape":
             self.cancel_hotkey_capture()
-        elif event.keysym not in ("Control_L", "Control_R", "Alt_L", "Alt_R", "Shift_L", "Shift_R"):
-            self.apply_hotkey_combo(self.hotkey_capture, event_hotkey(event.keycode, event.state))
+        elif event.keysym not in ("Control_L", "Control_R", "Alt_L", "Alt_R", "Shift_L", "Shift_R",
+                                  "Meta_L", "Meta_R", "Super_L", "Super_R"):
+            self.apply_hotkey_combo(self.hotkey_capture, tk_event_hotkey(event))
         return "break"
 
     def apply_hotkey_combo(self, key, combo):
@@ -2844,8 +2882,12 @@ class MapWindow:
         self.overlay.show_toast(SPECIAL_KIBO_MESSAGE, deadline)
         if self.store.data["special_kibo_sound"]:
             try:
-                import winsound
-                winsound.MessageBeep(winsound.MB_OK)
+                if sys.platform == "darwin":
+                    import AppKit
+                    AppKit.NSBeep()
+                else:
+                    import winsound
+                    winsound.MessageBeep(winsound.MB_OK)
             except (ImportError, RuntimeError):
                 logging.debug("无法播放特殊奇波提醒声音", exc_info=True)
 
@@ -3404,7 +3446,7 @@ class MapWindow:
             self.game_window_card.lift()
             return
         card = self.game_window_card = self.floating_card()
-        family = "Microsoft YaHei UI"
+        family = UI_FONT
         self.game_window_title_font = font.Font(card, family=family, size=10, weight="bold")
         self.game_window_detail_font = font.Font(card, family=family, size=9)
         self.game_window_title = self.floating_header(card, "选择游戏窗口", self.close_game_window_card)

@@ -1,4 +1,4 @@
-﻿"""游戏窗口定位与只读抓屏。"""
+"""游戏窗口定位与只读抓屏。"""
 from contextlib import contextmanager
 import ctypes as c
 from ctypes import wintypes as w
@@ -95,6 +95,210 @@ if sys.platform == "win32":
     close_handle = bind(kernel, "CloseHandle", w.BOOL, w.HANDLE)
     process_image = bind(kernel, "QueryFullProcessImageNameW", w.BOOL, w.HANDLE,
                          w.DWORD, w.LPWSTR, c.POINTER(w.DWORD))
+elif sys.platform == "darwin":
+    _MAC_VK_MAP = {0x31: 18, 0x32: 19, 0x33: 20}  # '1', '2', '3' -> kVK_ANSI_1..3
+    _MAC_SYSTEM_OWNERS = frozenset({
+        "finder", "访达", "dock", "程序坞", "window server", "systemuiserver",
+        "control center", "控制中心", "notification center", "通知中心",
+        "spotlight", "聚焦", "loginwindow", "wallpaper", "墙纸",
+    })
+    _MAC_BUNDLE_CACHE = {}
+
+    def _mac_quartz_windows(on_screen_only=True):
+        import objc
+        import Quartz
+        with objc.autorelease_pool():
+            opts = Quartz.kCGWindowListExcludeDesktopElements
+            if on_screen_only:
+                opts |= Quartz.kCGWindowListOptionOnScreenOnly
+            else:
+                opts |= Quartz.kCGWindowListOptionAll
+            raw = Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID)
+            if not raw:
+                return []
+            result = []
+            for entry in raw:
+                bounds = entry.get("kCGWindowBounds") or {}
+                result.append({
+                    "id": int(entry.get("kCGWindowNumber", 0)),
+                    "pid": int(entry.get("kCGWindowOwnerPID", 0)),
+                    "owner": str(entry.get("kCGWindowOwnerName") or ""),
+                    "title": str(entry.get("kCGWindowName") or ""),
+                    "layer": int(entry.get("kCGWindowLayer", 0)),
+                    "alpha": float(entry.get("kCGWindowAlpha", 1.0)),
+                    "x": int(round(float(bounds.get("X", 0)))),
+                    "y": int(round(float(bounds.get("Y", 0)))),
+                    "w": int(round(float(bounds.get("Width", 0)))),
+                    "h": int(round(float(bounds.get("Height", 0)))),
+                })
+            return result
+
+    def _mac_bundle_id(pid):
+        cached = _MAC_BUNDLE_CACHE.get(pid)
+        if cached is not None:
+            return cached
+        try:
+            import AppKit
+            app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            bid = str(app.bundleIdentifier() or "") if app else ""
+        except Exception:  # noqa: BLE001
+            bid = ""
+        kind = bid or "MacWindow"
+        if len(_MAC_BUNDLE_CACHE) > 256:
+            _MAC_BUNDLE_CACHE.clear()
+        _MAC_BUNDLE_CACHE[pid] = kind
+        return kind
+
+    def _mac_window_entry(hwnd, *, on_screen_only=True):
+        if not hwnd:
+            return None
+        for entry in _mac_quartz_windows(on_screen_only=on_screen_only):
+            if entry["id"] == hwnd:
+                return entry
+        return None
+
+    def _mac_screens():
+        """Return [(index, full_rect, work_rect)] in Quartz top-left coordinates."""
+        import AppKit
+        import objc
+        with objc.autorelease_pool():
+            screens = list(AppKit.NSScreen.screens() or [])
+            if not screens:
+                return []
+            primary_h = float(screens[0].frame().size.height)
+            out = []
+            for idx, screen in enumerate(screens):
+                f = screen.frame()
+                vf = screen.visibleFrame()
+                full = (
+                    int(round(f.origin.x)),
+                    int(round(primary_h - f.origin.y - f.size.height)),
+                    int(round(f.size.width)),
+                    int(round(f.size.height)),
+                )
+                work = (
+                    int(round(vf.origin.x)),
+                    int(round(primary_h - vf.origin.y - vf.size.height)),
+                    int(round(vf.size.width)),
+                    int(round(vf.size.height)),
+                )
+                out.append((idx, full, work))
+            return out
+
+    def mac_screen_for_rect(left, top, width, height):
+        cx, cy = left + width / 2, top + height / 2
+        screens = _mac_screens()
+        for item in screens:
+            _, (sx, sy, sw, sh), _ = item
+            if sx <= cx < sx + sw and sy <= cy < sy + sh:
+                return item
+        return screens[0] if screens else None
+
+    def foreground():
+        try:
+            import AppKit
+            import objc
+            with objc.autorelease_pool():
+                front = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+                if front is None:
+                    return None
+                pid = int(front.processIdentifier())
+            for entry in _mac_quartz_windows(on_screen_only=True):
+                if entry["pid"] == pid and entry["layer"] == 0 and entry["w"] > 0 and entry["h"] > 0:
+                    return entry["id"]
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    def visible(hwnd):
+        entry = _mac_window_entry(hwnd, on_screen_only=True)
+        return bool(entry and entry["alpha"] > 0 and entry["w"] > 0 and entry["h"] > 0)
+
+    def is_window(hwnd):
+        return bool(_mac_window_entry(hwnd, on_screen_only=False))
+
+    def ancestor(hwnd, _flags=2):
+        return hwnd
+
+    def show_window(hwnd, cmd):
+        try:
+            import AppKit
+            app = AppKit.NSApp()
+            if app is None:
+                return False
+            for win in app.windows():
+                if int(win.windowNumber()) == hwnd:
+                    if cmd == 0:
+                        win.orderOut_(None)
+                    else:
+                        win.orderFrontRegardless()
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def set_foreground(hwnd):
+        entry = _mac_window_entry(hwnd, on_screen_only=False)
+        if not entry:
+            return False
+        try:
+            import AppKit
+            app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(entry["pid"])
+            if app is not None:
+                return bool(app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps))
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def _key_state(vk):
+        try:
+            import Quartz
+            src = Quartz.kCGEventSourceStateCombinedSessionState
+            if vk == 1:
+                return 0x8000 if Quartz.CGEventSourceButtonState(src, Quartz.kCGMouseButtonLeft) else 0
+            if vk == 2:
+                return 0x8000 if Quartz.CGEventSourceButtonState(src, Quartz.kCGMouseButtonRight) else 0
+            if vk == 0x12:
+                return 0x8000 if (Quartz.CGEventSourceKeyState(src, 58) or Quartz.CGEventSourceKeyState(src, 61)) else 0
+            mac_vk = _MAC_VK_MAP.get(vk)
+            if mac_vk is not None:
+                return 0x8000 if Quartz.CGEventSourceKeyState(src, mac_vk) else 0
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+
+    def mouse_down():
+        return any(_key_state(k) & 0x8000 for k in (1, 2, 0x12))
+
+    def window_style(_hwnd, _index):
+        return 0
+else:
+    def foreground():
+        return None
+
+    def visible(_hwnd):
+        return False
+
+    def is_window(_hwnd):
+        return False
+
+    def ancestor(hwnd, _flags=2):
+        return hwnd
+
+    def show_window(_hwnd, _cmd):
+        return False
+
+    def set_foreground(_hwnd):
+        return False
+
+    def _key_state(_vk):
+        return 0
+
+    def mouse_down():
+        return False
+
+    def window_style(_hwnd, _index):
+        return 0
 
 
 def configure_process():
@@ -109,6 +313,9 @@ def configure_process():
 
 @contextmanager
 def suppress_startup_activation():
+    if sys.platform != "win32":
+        yield
+        return
     @hook_proc
     def prevent_activation(code, wp, lp):
         if code == 5:  # HCBT_ACTIVATE
@@ -168,10 +375,11 @@ def game_title_keyword(title):
 
 
 WEB_BROWSERS = {"chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "arc", "360se", "360chrome",
-                "qqbrowser", "sogouexplorer", "2345explorer", "liebao", "maxthon", "quark", "chromium"}
+                "qqbrowser", "sogouexplorer", "2345explorer", "liebao", "maxthon", "quark", "chromium",
+                "google chrome", "safari", "microsoft edge", "brave browser", "orion"}
 # 浏览器里标题带游戏名的多半是视频、攻略、Wiki 页面，只有像云游戏的才放进「可能是游戏」。
 NOT_CLOUD_PAGE = ("哔哩哔哩", "bilibili", "视频", "攻略", "wiki", "百科", "贴吧", "知乎", "抖音",
-                  "小红书", "youtube", "直播", "地图工具", "taptap")
+                  "小红书", "youtube", "直播", "地图工具", "taptap", "档案室")
 
 
 def web_browser(exe_stem):
@@ -196,6 +404,24 @@ def eligible_game_window(exe_stem, class_name, title):
 
 
 def list_windows(*, engine_only=False, include_minimized=False):
+    if sys.platform == "darwin":
+        if engine_only:
+            return []
+        own_pid = os.getpid()
+        windows = []
+        for entry in _mac_quartz_windows(on_screen_only=not include_minimized):
+            if (entry["layer"] != 0 or entry["pid"] == own_pid
+                    or entry["w"] < 640 or entry["h"] < 360 or entry["alpha"] <= 0):
+                continue
+            owner = entry["owner"]
+            title = entry["title"] or owner
+            if not owner and not title:
+                continue
+            kind = _mac_bundle_id(entry["pid"])
+            windows.append((entry["id"], owner, kind, title, entry["w"], entry["h"]))
+        return windows
+    if sys.platform != "win32":
+        return []
     windows = []
     checked = {}
     own_pid = os.getpid()
@@ -246,13 +472,15 @@ def game_window_choices():
         class_name = kind.casefold()
         if (not stem or not kind or not title.strip() or width < 640 or height < 360
                 or stem.casefold() == "taskmgr"
+                or (sys.platform == "darwin" and stem.casefold() in _MAC_SYSTEM_OWNERS)
                 or class_name in {"cabinetwclass", "explorewclass",
                                   "taskmanagerwindow", "ime", "msctfime ui"}
                 or window_style(hwnd, -20) & 0x80):  # GWL_EXSTYLE / WS_EX_TOOLWINDOW
             continue
         if (kind in ENGINE_CLASSES and eligible_game_window(stem, kind, title)
                 or (cloud_page(title) if browser_window(kind) or web_browser(stem)
-                    else game_title_keyword(title))):
+                    else (game_title_keyword(title)
+                          or (sys.platform == "darwin" and (is_game_name(stem) or game_title_keyword(stem)))))):
             likely.append(window)
         else:
             other.append(window)
@@ -296,6 +524,19 @@ def find_game(preferred=None):
     front = foreground()
     for hwnd, stem, kind, title, width, height in windows:
         name = stem.casefold()
+        if sys.platform == "darwin" and (kind == "MacWindow" or "." in kind):
+            if web_browser(stem) or browser_window(kind) or name in _MAC_SYSTEM_OWNERS:
+                continue
+            if any(word in name or word in title.casefold() for word in NOT_GAME):
+                continue
+            if any(word in title.casefold() for word in NOT_CLOUD_PAGE):
+                continue
+            if (is_game_name(stem) or CHANNEL_EXE.fullmatch(SHIPPING.sub("", name))
+                    or "promilia" in name
+                    or game_title_keyword(stem) in ("蓝色星原", "旅谣", "azur promilia")
+                    or game_title_keyword(title) in ("蓝色星原", "旅谣", "azur promilia")):
+                candidates.append((hwnd == front, width * height, hwnd))
+            continue
         if (not eligible_game_window(stem, kind, title) or "云·" in title
                 or "cloud" in name or "stream" in name):
             continue
@@ -307,6 +548,13 @@ def find_game(preferred=None):
 
 
 def window_client(hwnd):
+    if sys.platform == "darwin":
+        entry = _mac_window_entry(hwnd, on_screen_only=True)
+        if not entry or entry["alpha"] <= 0 or entry["w"] <= 0 or entry["h"] <= 0:
+            return None
+        return entry["x"], entry["y"], entry["w"], entry["h"]
+    if sys.platform != "win32":
+        return None
     origin, rect = w.POINT(), w.RECT()
     if (not hwnd or not visible(hwnd) or iconic(hwnd)
             or not client_rect(hwnd, c.byref(rect))
@@ -433,7 +681,13 @@ class Capture:
             self.logged_calibration = size, source, circle
 
     def _grab(self, roi):
-        return np.asarray(self.screen.grab(roi))[:, :, :3].copy()
+        frame = np.asarray(self.screen.grab(roi))[:, :, :3]
+        if sys.platform == "darwin":
+            expected_h, expected_w = int(roi["height"]), int(roi["width"])
+            if expected_w > 0 and expected_h > 0 and frame.shape[:2] != (expected_h, expected_w):
+                import cv2
+                frame = cv2.resize(frame, (expected_w, expected_h), interpolation=cv2.INTER_AREA)
+        return frame.copy()
 
     def occluded(self, left, top, width, height):
         from .overlay import intersects_roi
@@ -558,6 +812,14 @@ class Capture:
             self.next_find = now + 1
         cloud = bool(isinstance(preference, GameWindowPreference) and self.hwnd
                      and preference.hwnd == self.hwnd and preference["class"] not in ENGINE_CLASSES)
+        if not cloud and sys.platform == "darwin" and self.hwnd:
+            entry = _mac_window_entry(self.hwnd, on_screen_only=True)
+            if entry is not None:
+                owner, title = entry["owner"], entry["title"]
+                if ("云·" in owner or "云·" in title
+                        or "cloud" in owner.casefold() or "cloud" in title.casefold()
+                        or web_browser(owner)):
+                    cloud = True
         self.is_foreground = self.foreground_now()
         client = window_client(self.hwnd)
         if client is None:
@@ -577,6 +839,12 @@ class Capture:
                 bounds = info.monitor
                 self.fullscreen = (left, top, left + width, top + height) == (
                     bounds.left, bounds.top, bounds.right, bounds.bottom)
+        elif sys.platform == "darwin":
+            screen = mac_screen_for_rect(left, top, width, height)
+            if screen is not None:
+                monitor = screen[0]
+                sx, sy, sw, sh = screen[1]
+                self.fullscreen = (left, top, width, height) == (sx, sy, sw, sh)
         key = self.hwnd, width, height, monitor, self.window_dpi(), cloud
         size = f"{width}x{height}"
         if self.client_key is None or key != self.client_key[:6]:
@@ -650,9 +918,29 @@ class Capture:
             return None, "小地图不可见"
         if not roi["width"] or not roi["height"]:
             return pad_roi(np.zeros((0, 0, 3), dtype=np.uint8), padding), None
-        center = w.POINT(roi["left"] + roi["width"]//2, roi["top"] + roi["height"]//2)
-        if ancestor(window_from_point(center), 2) != self.hwnd:
-            return None, "小地图不可见"
+        cx = roi["left"] + roi["width"] // 2
+        cy = roi["top"] + roi["height"] // 2
+        if sys.platform == "win32":
+            center = w.POINT(cx, cy)
+            if ancestor(window_from_point(center), 2) != self.hwnd:
+                return None, "小地图不可见"
+        elif sys.platform == "darwin":
+            if not self._mac_point_unoccluded(self.hwnd, cx, cy):
+                return None, "小地图不可见"
         frame = self._grab(roi)
         self.dark_client = CaptureHealth.dark(frame)
         return pad_roi(frame, padding), None
+
+    @staticmethod
+    def _mac_point_unoccluded(hwnd, x, y):
+        for entry in _mac_quartz_windows(on_screen_only=True):
+            if entry["id"] == hwnd:
+                return True
+            if entry["layer"] != 0 or entry["alpha"] <= 0:
+                continue
+            if entry["owner"].casefold() in _MAC_SYSTEM_OWNERS:
+                continue
+            if (entry["x"] <= x < entry["x"] + entry["w"]
+                    and entry["y"] <= y < entry["y"] + entry["h"]):
+                return False
+        return False

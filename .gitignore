@@ -12,8 +12,12 @@ config.json
 !tools/video/config.json
 config.*.tmp
 logs/
-# Python
+.instance.lock
+# Python & 打包产物
 __pycache__/
 *.pyc
+.venv/
+build/
+dist/
 # 宣传片成片（体积大，不进仓库）
 promo/

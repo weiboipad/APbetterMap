@@ -5,8 +5,11 @@
 """
 import ctypes as c
 from ctypes import wintypes as w
+import sys
 from types import SimpleNamespace
 from tkinter import ttk
+
+UI_FONT = "PingFang SC" if sys.platform == "darwin" else "Microsoft YaHei UI"
 
 PALETTES = {
     "dark": {
@@ -106,6 +109,25 @@ def recolor(widget, mapping):
 
 
 def dark_title(hwnd, enabled=True):
+    if sys.platform == "darwin":
+        try:
+            import AppKit
+            app = AppKit.NSApp()
+            if app is None:
+                return
+            name = (AppKit.NSAppearanceNameDarkAqua if enabled else AppKit.NSAppearanceNameAqua)
+            appearance = AppKit.NSAppearance.appearanceNamed_(name)
+            if appearance is None:
+                return
+            matched = [win for win in app.windows() if int(win.windowNumber()) == hwnd]
+            targets = matched or list(app.windows())
+            for win in targets:
+                win.setAppearance_(appearance)
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    if sys.platform != "win32":
+        return
     set_attribute = c.windll.dwmapi.DwmSetWindowAttribute
     set_attribute.argtypes = (w.HWND, w.DWORD, c.c_void_p, w.DWORD)
     value = w.BOOL(bool(enabled))
@@ -114,6 +136,8 @@ def dark_title(hwnd, enabled=True):
 
 
 def set_noactivate(hwnd, enabled):
+    if sys.platform != "win32":
+        return False
     get_style = c.windll.user32.GetWindowLongW
     set_style = c.windll.user32.SetWindowLongW
     get_style.argtypes = (w.HWND, c.c_int)
@@ -130,12 +154,12 @@ def apply_theme(root):
     style.theme_use("clam")
     style.configure(".", background=C.PANEL, foreground=C.TEXT, fieldbackground=C.FIELD,
                     bordercolor=C.BORDER, lightcolor=C.PANEL, darkcolor=C.PANEL,
-                    insertcolor=C.TEXT, font=("Microsoft YaHei UI", 10))
+                    insertcolor=C.TEXT, font=(UI_FONT, 10))
     style.configure("TButton", padding=(9, 4))
     style.configure("Muted.TLabel", foreground=C.MUTED)
     style.configure("Card.TFrame", background=C.FIELD, bordercolor=C.BORDER, relief="solid", borderwidth=1)
-    style.configure("Title.TLabel", foreground=C.TEXT, font=("Microsoft YaHei UI", 10, "bold"))
-    style.configure("Status.TLabel", background=C.STATUS, foreground=C.MUTED, font=("Microsoft YaHei UI", 9))
+    style.configure("Title.TLabel", foreground=C.TEXT, font=(UI_FONT, 10, "bold"))
+    style.configure("Status.TLabel", background=C.STATUS, foreground=C.MUTED, font=(UI_FONT, 9))
     style.configure("Card.TLabel", background=C.FIELD)
     style.configure("Elevated.TLabel", background=C.CARD_ELEVATED)
     style.configure("Thin.Vertical.TScrollbar", width=8, arrowsize=0, background=C.THUMB,
