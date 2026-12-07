@@ -270,6 +270,83 @@ elif sys.platform == "darwin":
     def mouse_down():
         return any(_key_state(k) & 0x8000 for k in (1, 2, 0x12))
 
+    _MAC_SCREEN_CAPTURE_REQUESTED = False
+
+    def screen_capture_granted():
+        try:
+            import Quartz
+            return bool(Quartz.CGPreflightScreenCaptureAccess())
+        except Exception:  # noqa: BLE001
+            return True
+
+    def request_screen_capture():
+        global _MAC_SCREEN_CAPTURE_REQUESTED
+        if _MAC_SCREEN_CAPTURE_REQUESTED:
+            return
+        _MAC_SCREEN_CAPTURE_REQUESTED = True
+        try:
+            import Quartz
+            Quartz.CGRequestScreenCaptureAccess()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _mac_grab_window(hwnd, roi):
+        """使用 Quartz 仅抓取目标窗口（不受上层应用或悬浮窗遮挡，且自动对齐逻辑坐标）。"""
+        if not isinstance(hwnd, int) or hwnd <= 0:
+            return None
+        expected_w, expected_h = int(roi["width"]), int(roi["height"])
+        if expected_w <= 0 or expected_h <= 0:
+            return None
+        try:
+            import objc
+            import Quartz
+            with objc.autorelease_pool():
+                rect = Quartz.CGRectMake(float(roi["left"]), float(roi["top"]),
+                                         float(expected_w), float(expected_h))
+                cgimg = Quartz.CGWindowListCreateImage(
+                    rect,
+                    Quartz.kCGWindowListOptionIncludingWindow,
+                    hwnd,
+                    Quartz.kCGWindowImageNominalResolution,
+                )
+                if cgimg is None:
+                    return None
+                w_px = int(Quartz.CGImageGetWidth(cgimg))
+                h_px = int(Quartz.CGImageGetHeight(cgimg))
+                bpr = int(Quartz.CGImageGetBytesPerRow(cgimg))
+                bpp = int(Quartz.CGImageGetBitsPerPixel(cgimg))
+                if w_px <= 0 or h_px <= 0 or bpp != 32 or bpr < w_px * 4:
+                    return None
+                provider = Quartz.CGImageGetDataProvider(cgimg)
+                if provider is None:
+                    return None
+                raw = Quartz.CGDataProviderCopyData(provider)
+                if raw is None:
+                    return None
+                arr = np.frombuffer(raw, dtype=np.uint8)
+                if arr.size < h_px * bpr:
+                    return None
+                frame = arr[:h_px * bpr].reshape((h_px, bpr // 4, 4))[:, :w_px, :3].copy()
+                if frame.shape[:2] != (expected_h, expected_w):
+                    import cv2
+                    frame = cv2.resize(frame, (expected_w, expected_h), interpolation=cv2.INTER_AREA)
+                return frame
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _mac_titlebar_height(frame):
+        """检测 macOS 窗口顶部标题栏高度（如 28px/38px），用于抵消 kCGWindowBounds 包含标题栏的偏移。"""
+        if frame is None or frame.ndim != 3 or frame.shape[0] < 80:
+            return 0
+        top = frame[:60].astype(np.float32)
+        row_diff = np.abs(top[1:] - top[:-1]).mean(axis=(1, 2))
+        best_y, best_jump = 0, 0.0
+        for y in range(20, min(55, len(row_diff))):
+            jump = float(row_diff[y - 1])
+            if jump >= 12.0 and float(row_diff[3:y - 1].mean()) <= 5.0 and jump > best_jump:
+                best_y, best_jump = y, jump
+        return best_y
+
     def window_style(_hwnd, _index):
         return 0
 else:
@@ -296,6 +373,83 @@ else:
 
     def mouse_down():
         return False
+
+    _MAC_SCREEN_CAPTURE_REQUESTED = False
+
+    def screen_capture_granted():
+        try:
+            import Quartz
+            return bool(Quartz.CGPreflightScreenCaptureAccess())
+        except Exception:  # noqa: BLE001
+            return True
+
+    def request_screen_capture():
+        global _MAC_SCREEN_CAPTURE_REQUESTED
+        if _MAC_SCREEN_CAPTURE_REQUESTED:
+            return
+        _MAC_SCREEN_CAPTURE_REQUESTED = True
+        try:
+            import Quartz
+            Quartz.CGRequestScreenCaptureAccess()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _mac_grab_window(hwnd, roi):
+        """使用 Quartz 仅抓取目标窗口（不受上层应用或悬浮窗遮挡，且自动对齐逻辑坐标）。"""
+        if not isinstance(hwnd, int) or hwnd <= 0:
+            return None
+        expected_w, expected_h = int(roi["width"]), int(roi["height"])
+        if expected_w <= 0 or expected_h <= 0:
+            return None
+        try:
+            import objc
+            import Quartz
+            with objc.autorelease_pool():
+                rect = Quartz.CGRectMake(float(roi["left"]), float(roi["top"]),
+                                         float(expected_w), float(expected_h))
+                cgimg = Quartz.CGWindowListCreateImage(
+                    rect,
+                    Quartz.kCGWindowListOptionIncludingWindow,
+                    hwnd,
+                    Quartz.kCGWindowImageNominalResolution,
+                )
+                if cgimg is None:
+                    return None
+                w_px = int(Quartz.CGImageGetWidth(cgimg))
+                h_px = int(Quartz.CGImageGetHeight(cgimg))
+                bpr = int(Quartz.CGImageGetBytesPerRow(cgimg))
+                bpp = int(Quartz.CGImageGetBitsPerPixel(cgimg))
+                if w_px <= 0 or h_px <= 0 or bpp != 32 or bpr < w_px * 4:
+                    return None
+                provider = Quartz.CGImageGetDataProvider(cgimg)
+                if provider is None:
+                    return None
+                raw = Quartz.CGDataProviderCopyData(provider)
+                if raw is None:
+                    return None
+                arr = np.frombuffer(raw, dtype=np.uint8)
+                if arr.size < h_px * bpr:
+                    return None
+                frame = arr[:h_px * bpr].reshape((h_px, bpr // 4, 4))[:, :w_px, :3].copy()
+                if frame.shape[:2] != (expected_h, expected_w):
+                    import cv2
+                    frame = cv2.resize(frame, (expected_w, expected_h), interpolation=cv2.INTER_AREA)
+                return frame
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _mac_titlebar_height(frame):
+        """检测 macOS 窗口顶部标题栏高度（如 28px/38px），用于抵消 kCGWindowBounds 包含标题栏的偏移。"""
+        if frame is None or frame.ndim != 3 or frame.shape[0] < 80:
+            return 0
+        top = frame[:60].astype(np.float32)
+        row_diff = np.abs(top[1:] - top[:-1]).mean(axis=(1, 2))
+        best_y, best_jump = 0, 0.0
+        for y in range(20, min(55, len(row_diff))):
+            jump = float(row_diff[y - 1])
+            if jump >= 12.0 and float(row_diff[3:y - 1].mean()) <= 5.0 and jump > best_jump:
+                best_y, best_jump = y, jump
+        return best_y
 
     def window_style(_hwnd, _index):
         return 0
@@ -592,6 +746,8 @@ class Capture:
         self.next_find = 0
         self.preferred_window = None
         self.cloud = False
+        self.browser_cloud = False
+        self._mac_window_capture = False
         self.viewport = None
         self.next_viewport_check = 0
         self.viewport_misses = 0
@@ -655,7 +811,7 @@ class Capture:
             self.last_good = now
         if state == "已定位":
             self.recovery_index = 0
-            if self.circle is not None and not self.cloud:
+            if self.circle is not None and not self.browser_cloud:
                 width, height = self.client_key[1:3]
                 self._save_calibration(f"{width}x{height}")
 
@@ -681,6 +837,12 @@ class Capture:
             self.logged_calibration = size, source, circle
 
     def _grab(self, roi):
+        if sys.platform == "darwin" and self.hwnd:
+            mac_frame = _mac_grab_window(self.hwnd, roi)
+            if mac_frame is not None:
+                self._mac_window_capture = True
+                return mac_frame
+            self._mac_window_capture = False
         frame = np.asarray(self.screen.grab(roi))[:, :, :3]
         if sys.platform == "darwin":
             expected_h, expected_w = int(roi["height"]), int(roi["width"])
@@ -696,12 +858,27 @@ class Capture:
 
     def _calibrate(self, left, top, width, height, size, *, recover=False, cloud_frame=None):
         if self.cloud:
-            if self.occluded(left, top, width, height):
+            if not (sys.platform == "darwin" and self._mac_window_capture) and self.occluded(left, top, width, height):
                 return
             frame = cloud_frame if cloud_frame is not None else self._grab(
                 dict(left=left, top=top, width=width, height=height))
             self.dark_client = CaptureHealth.dark(frame)
             detection, source, self.viewport = calibrate_cloud_minimap(frame)
+            if detection is None and sys.platform == "darwin":
+                # macOS kCGWindowBounds 包含标题栏（常见 28px/38px），去掉标题栏后可快速命中先验小地图。
+                detected_tb = _mac_titlebar_height(frame)
+                offsets = []
+                for off in (detected_tb, 38, 28):
+                    if 0 < off < height - 200 and off not in offsets:
+                        offsets.append(off)
+                for off in offsets:
+                    sub = frame[off:, :]
+                    det, src = calibrate_minimap(sub, (width, height - off))
+                    if det is not None:
+                        x, y, radius, score = det
+                        detection = (x, y + off, radius, score)
+                        source = f"mac-tb-{src}"
+                        break
             if detection is not None:
                 self._use_circle(size, detection[:3], source)
             self.client_key = (*self.client_key[:6], self.viewport)
@@ -806,20 +983,28 @@ class Capture:
         return result
 
     def _grab_window(self, now, calibrating, defer_recovery):
+        if sys.platform == "darwin" and not screen_capture_granted():
+            request_screen_capture()
+            self._window_snapshot = (None, None, None)
+            self.is_foreground = False
+            return None, "缺少录屏权限"
         preference = self.preferred_window
         if now >= self.next_find:
             self.hwnd = find_game(preference)
             self.next_find = now + 1
         cloud = bool(isinstance(preference, GameWindowPreference) and self.hwnd
                      and preference.hwnd == self.hwnd and preference["class"] not in ENGINE_CLASSES)
+        browser_cloud = bool(cloud and web_browser(preference["exe_stem"])) if isinstance(preference, GameWindowPreference) else False
         if not cloud and sys.platform == "darwin" and self.hwnd:
             entry = _mac_window_entry(self.hwnd, on_screen_only=True)
             if entry is not None:
                 owner, title = entry["owner"], entry["title"]
+                is_browser = web_browser(owner)
                 if ("云·" in owner or "云·" in title
                         or "cloud" in owner.casefold() or "cloud" in title.casefold()
-                        or web_browser(owner)):
+                        or is_browser):
                     cloud = True
+                    browser_cloud = is_browser
         self.is_foreground = self.foreground_now()
         client = window_client(self.hwnd)
         if client is None:
@@ -850,6 +1035,7 @@ class Capture:
         if self.client_key is None or key != self.client_key[:6]:
             old_key = self.client_key
             self.cloud = cloud
+            self.browser_cloud = browser_cloud
             self.viewport = None
             self.next_viewport_check = now
             self.viewport_misses = 0
@@ -859,7 +1045,7 @@ class Capture:
             self.check_cache = False
             self.logged_calibration = None
             same_geometry = old_key is None or old_key[3:5] == key[3:5]
-            cached = self.calibration.get(size) if not cloud and same_geometry else None
+            cached = self.calibration.get(size) if not browser_cloud and same_geometry else None
             self.circle = None
             self.circle_source = "default"
             self.recovery_index = 0
@@ -867,15 +1053,21 @@ class Capture:
             if (isinstance(cached, list) and len(cached) == 3
                     and all(type(value) in (int, float) and math.isfinite(value) for value in cached)):
                 x, y, r = cached
-                if plausible(x, y, r, height) and r <= x < width-r and r <= y < height-r:
+                if (r <= x < width-r and r <= y < height-r
+                        and (plausible(x, y, r, height)
+                             or (sys.platform == "darwin" and .035*height <= r <= .16*height))):
                     self.circle = tuple(cached)
                     self.circle_source = "cache"
-                    self.check_cache = prior_distance(self.circle, prior_circle(width, height)) > .05
+                    self.check_cache = (not cloud
+                                        and prior_distance(self.circle, prior_circle(width, height)) > .05)
                     if not self.check_cache:
                         self._use_circle(size, self.circle, "cache")
         cloud_frame = None
+        # 仅在定位已中断时才重新检查黑边视口，避免正常定位期间误清空已校准的小地图圆。
+        viewport_due = now >= getattr(self, "next_viewport_check", 0)
+        viewport_needed = now - self.last_good >= 5
         if (cloud and self.circle is not None and self.is_foreground
-                and now >= getattr(self, "next_viewport_check", 0)
+                and viewport_due and viewport_needed
                 and not self.occluded(*client)):
             self.next_viewport_check = now + 2
             cloud_frame = self._grab(dict(left=left, top=top, width=width, height=height))
@@ -896,7 +1088,8 @@ class Capture:
             calibrate = not defer_recovery or self.recovery_index > 0 or now >= recovery_due + 4
         else:
             calibrate = self.circle is None or self.check_cache
-        if now >= self.next_calibration and calibrate and self.is_foreground:
+        can_calibrate = self.is_foreground or sys.platform == "darwin"
+        if now >= self.next_calibration and calibrate and can_calibrate:
             self.next_calibration = now + (5 if recover else 3)
             calibrating()
             if cloud_frame is None:
@@ -914,7 +1107,9 @@ class Capture:
         roi, padding = capture_roi(*client, self.circle)
         screen_roi = tuple(roi[k] for k in ("left", "top", "width", "height")) if roi else None
         self._window_snapshot = (self.hwnd, client, screen_roi)
-        if roi is None or self.occluded(*screen_roi):
+        if roi is None:
+            return None, "小地图不可见"
+        if not (sys.platform == "darwin" and self._mac_window_capture) and self.occluded(*screen_roi):
             return None, "小地图不可见"
         if not roi["width"] or not roi["height"]:
             return pad_roi(np.zeros((0, 0, 3), dtype=np.uint8), padding), None
@@ -924,10 +1119,10 @@ class Capture:
             center = w.POINT(cx, cy)
             if ancestor(window_from_point(center), 2) != self.hwnd:
                 return None, "小地图不可见"
-        elif sys.platform == "darwin":
-            if not self._mac_point_unoccluded(self.hwnd, cx, cy):
-                return None, "小地图不可见"
         frame = self._grab(roi)
+        if sys.platform == "darwin" and not self._mac_window_capture:
+            if self.occluded(*screen_roi) or not self._mac_point_unoccluded(self.hwnd, cx, cy):
+                return None, "小地图不可见"
         self.dark_client = CaptureHealth.dark(frame)
         return pad_roi(frame, padding), None
 

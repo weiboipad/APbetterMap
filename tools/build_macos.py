@@ -84,6 +84,8 @@ def build_app(*, clean: bool = True, create_dmg: bool = False) -> Path:
         "--hidden-import", "Quartz",
         "--hidden-import", "Vision",
         "--hidden-import", "CoreFoundation",
+        "--hidden-import", "certifi",
+        "--collect-data", "certifi",
         "--exclude-module", "winrt",
         "--exclude-module", "winsdk",
         "--exclude-module", "pytest",

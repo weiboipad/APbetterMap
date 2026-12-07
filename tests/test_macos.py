@@ -122,6 +122,16 @@ class MacOSPlatformTests(unittest.TestCase):
         self.assertIn("异色", text)
         self.assertIn("骑乘", text)
 
+    def test_mac_titlebar_height_detection(self):
+        from bsm.capture import _mac_titlebar_height
+        # 模拟带 38px 灰色标题栏的 macOS 窗口画面
+        frame = np.full((600, 800, 3), 30, dtype=np.uint8)
+        frame[:38, :] = 140
+        self.assertEqual(_mac_titlebar_height(frame), 38)
+        # 无标题栏（全屏或无边框）应返回 0
+        borderless = np.full((600, 800, 3), 80, dtype=np.uint8)
+        self.assertEqual(_mac_titlebar_height(borderless), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

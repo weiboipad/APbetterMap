@@ -2828,16 +2828,30 @@ class MapWindow:
         self.apply_main_opacity()
         self.schedule_save()
 
+    @staticmethod
+    def open_mac_screen_permission():
+        if sys.platform == "darwin":
+            import subprocess
+            subprocess.Popen(
+                ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"])
+
     def update_tracker_status(self, state, level):
         if state != self.chip.text:
             self.overlay.tracker_status = short_tracker_status(state)
         self.chip.update_state(state, level)
         if isinstance(self.chip, StatusChip):
-            self.chip.set_command(self.choose_game_window if state == "未找到游戏" else None)
-            if state == "未找到游戏":
-                self.chip.tip = "未找到游戏，点击手动选择窗口"
+            if sys.platform == "darwin" and state == "缺少录屏权限":
+                self.chip.set_command(self.open_mac_screen_permission)
+                self.chip.tip = "点击打开系统设置 → 录屏与系统录音，重新勾选 APbetterMap 后重启"
             else:
-                self.chip.tip = "绿灯：已定位 · 黄灯：定位中 · 灰灯：未定位"
+                can_pick = state in ("未找到游戏", "小地图不可见") if sys.platform == "darwin" else state == "未找到游戏"
+                self.chip.set_command(self.choose_game_window if can_pick else None)
+                if state == "未找到游戏":
+                    self.chip.tip = "未找到游戏，点击手动选择窗口"
+                elif can_pick:
+                    self.chip.tip = "小地图不可见，点击可切换游戏/云游戏窗口"
+                else:
+                    self.chip.tip = "绿灯：已定位 · 黄灯：定位中 · 灰灯：未定位"
 
     def add_auto_done_button(self, parent, background=None):
         button = Pill(parent, self.toggle_auto_done, compact=True, background=background)
@@ -3822,7 +3836,10 @@ class MapWindow:
                     self.update_game_window_buttons(state, now)
                     hint = self.search_hint(fix, state, now)
                     if now >= max(self.route_limit_until, self.status_notice_until):
-                        self.status.set(hint or f"{REGIONS.get(self.region, '地图')}  ·  {score}{fps:.1f} 帧/秒")
+                        if sys.platform == "darwin" and state == "缺少录屏权限":
+                            self.status.set("缺少录屏权限：请点右上角打开系统设置，删掉旧项后重新勾选 APbetterMap 并重启")
+                        else:
+                            self.status.set(hint or f"{REGIONS.get(self.region, '地图')}  ·  {score}{fps:.1f} 帧/秒")
             now = perf_counter()
             self.expire_search_hint(now)
             self.refresh_daily_explore(now)
@@ -4009,7 +4026,9 @@ class MapWindow:
     def import_route(self):
         path = filedialog.askopenfilename(
             parent=self.root, title="导入路线",
-            filetypes=[("路线文件", f"*{ROUTE_EXTENSION}"), ("JSON 文件", "*.json"), ("分享码文本", "*.txt")])
+            filetypes=([("路线 / JSON 文件", "*.json"), ("分享码文本", "*.txt"), ("所有文件", "*")]
+                       if sys.platform == "darwin"
+                       else [("路线文件", f"*{ROUTE_EXTENSION}"), ("JSON 文件", "*.json"), ("分享码文本", "*.txt")]))
         if not path:
             return
         try:

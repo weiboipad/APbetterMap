@@ -5,9 +5,17 @@ from collections import OrderedDict, deque
 from concurrent.futures import Future
 from contextlib import ExitStack
 import logging
+import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import sys
+
+if sys.platform == "darwin" and not os.environ.get("SSL_CERT_FILE"):
+    try:
+        import certifi
+        os.environ["SSL_CERT_FILE"] = certifi.where()
+    except ImportError:
+        pass
 from tempfile import TemporaryFile
 from threading import Event, Lock, Thread, current_thread
 from time import perf_counter, sleep
