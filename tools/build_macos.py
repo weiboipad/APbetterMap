@@ -21,6 +21,24 @@ from bsm.version import VERSION  # noqa: E402
 BUNDLE_ID = "com.apbettermap.app"
 APP_NAME = "APbetterMap"
 DISPLAY_NAME = "蓝原更好的地图"
+DEFAULT_SIGN_IDENTITY = "APbetterMap Local Dev"
+
+
+def resolve_sign_identity(explicit: str | None = None) -> str:
+    """优先使用显式参数或环境变量，否则自动选用本地代码签名证书（避免重打包掉录屏权限），找不到再回退 ad-hoc。"""
+    candidate = (explicit or os.environ.get("APBETTERMAP_SIGN_IDENTITY") or "").strip()
+    if candidate:
+        return candidate
+    try:
+        out = subprocess.run(
+            ["security", "find-identity", "-v", "-p", "codesigning"],
+            capture_output=True, text=True, check=False, timeout=5,
+        ).stdout
+        if f'"{DEFAULT_SIGN_IDENTITY}"' in out:
+            return DEFAULT_SIGN_IDENTITY
+    except OSError:
+        pass
+    return "-"
 
 
 def make_icns(source_png: Path, target_icns: Path) -> Path:
@@ -57,13 +75,14 @@ def patch_info_plist(app_bundle: Path) -> None:
         plistlib.dump(plist, stream)
 
 
-def build_app(*, clean: bool = True, create_dmg: bool = False) -> Path:
+def build_app(*, clean: bool = True, create_dmg: bool = False, sign_identity: str | None = None) -> Path:
     if sys.platform != "darwin":
         raise SystemExit("tools/build_macos.py 只能在 macOS 上运行")
     build_dir = ROOT / "build"
     dist_dir = ROOT / "dist"
     icns_path = build_dir / "APbetterMap.icns"
     make_icns(ROOT / "assets" / "app.png", icns_path)
+    identity = resolve_sign_identity(sign_identity)
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -109,11 +128,13 @@ def build_app(*, clean: bool = True, create_dmg: bool = False) -> Path:
     if onedir_dir.exists() and onedir_dir.is_dir():
         shutil.rmtree(onedir_dir)
 
-    print("执行本地 ad-hoc 签名 ...")
-    subprocess.run(
-        ["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)],
-        check=True,
-    )
+    if identity == "-":
+        print("执行本地 ad-hoc 签名（提示：在钥匙串创建名为 'APbetterMap Local Dev' 的代码签名证书可避免重打包掉录屏权限）...")
+        sign_cmd = ["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)]
+    else:
+        print(f"使用固定证书签名：{identity} ...")
+        sign_cmd = ["codesign", "--force", "--deep", "--sign", identity, str(app_bundle)]
+    subprocess.run(sign_cmd, check=True)
     print(f"构建完成：{app_bundle}")
 
     if create_dmg:
@@ -144,8 +165,9 @@ def main():
     parser = argparse.ArgumentParser(description="构建 macOS APbetterMap.app")
     parser.add_argument("--no-clean", action="store_true", help="跳过 PyInstaller --clean")
     parser.add_argument("--dmg", action="store_true", help="构建完成后同时生成 .dmg 安装镜像")
+    parser.add_argument("--sign", default=None, help="指定代码签名证书名称（默认自动使用 'APbetterMap Local Dev'，找不到回退 '-'）")
     args = parser.parse_args()
-    build_app(clean=not args.no_clean, create_dmg=args.dmg)
+    build_app(clean=not args.no_clean, create_dmg=args.dmg, sign_identity=args.sign)
 
 
 if __name__ == "__main__":
