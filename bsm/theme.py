@@ -112,6 +112,7 @@ def dark_title(hwnd, enabled=True):
     if sys.platform == "darwin":
         try:
             import AppKit
+            from .capture import mac_defer_window_op
             app = AppKit.NSApp()
             if app is None:
                 return
@@ -121,8 +122,7 @@ def dark_title(hwnd, enabled=True):
                 return
             matched = [win for win in app.windows() if int(win.windowNumber()) == hwnd]
             targets = matched or list(app.windows())
-            for win in targets:
-                win.setAppearance_(appearance)
+            mac_defer_window_op(lambda: [win.setAppearance_(appearance) for win in targets])
         except Exception:  # noqa: BLE001
             pass
         return

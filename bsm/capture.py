@@ -220,6 +220,25 @@ elif sys.platform == "darwin":
     def ancestor(hwnd, _flags=2):
         return hwnd
 
+    def mac_defer_window_op(fn):
+        """把会触发 AppKit 窗口通知的 PyObjC 调用延后到主 NSRunLoop。
+
+        在 Tk 的 Python 回调中直接同步调用 NSWindow 的 orderFrontRegardless / setLevel_ /
+        setCollectionBehavior_ / setSharingType_ 等方法时，PyObjC 会先释放 GIL，若 AppKit
+        同步派发窗口通知并触发 Tk Cocoa 观察者执行 Tcl_DoOneEvent -> PythonCmd，
+        _tkinter 会因为当前不在 ENTER_TCL（thread_state 为 NULL）而在 PyEval_RestoreThread
+        触发 Fatal Python error (SIGABRT)。延后到主队列后，回调在 Tk 泵事件（ENTER_TCL）
+        期间执行，可避免该崩溃。
+        """
+        def _safe():
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                logging.exception("macOS 窗口操作执行失败")
+
+        import Foundation
+        Foundation.NSOperationQueue.mainQueue().addOperationWithBlock_(_safe)
+
     def show_window(hwnd, cmd):
         try:
             import AppKit
@@ -229,9 +248,9 @@ elif sys.platform == "darwin":
             for win in app.windows():
                 if int(win.windowNumber()) == hwnd:
                     if cmd == 0:
-                        win.orderOut_(None)
+                        mac_defer_window_op(lambda w=win: w.orderOut_(None))
                     else:
-                        win.orderFrontRegardless()
+                        mac_defer_window_op(lambda w=win: w.orderFrontRegardless())
                     return True
         except Exception:  # noqa: BLE001
             pass

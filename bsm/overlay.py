@@ -221,15 +221,24 @@ class OverlayWindow:
                         break
         if nswin is None:
             raise RuntimeError("无法初始化 macOS 悬浮窗")
-        nswin.setLevel_(AppKit.NSFloatingWindowLevel)
-        nswin.setHidesOnDeactivate_(False)
-        nswin.setHasShadow_(False)
-        nswin.setCollectionBehavior_(
-            AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
-            | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
-            | AppKit.NSWindowCollectionBehaviorStationary
-        )
-        nswin.orderOut_(None)
+        configured = [False]
+
+        def configure_window():
+            nswin.setLevel_(AppKit.NSFloatingWindowLevel)
+            nswin.setHidesOnDeactivate_(False)
+            nswin.setHasShadow_(False)
+            nswin.setCollectionBehavior_(
+                AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
+                | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
+                | AppKit.NSWindowCollectionBehaviorStationary
+            )
+            nswin.orderOut_(None)
+            configured[0] = True
+
+        capture.mac_defer_window_op(configure_window)
+        window.update()
+        if not configured[0]:
+            window.update()
         self._nswindow = nswin
         self.hwnd = int(nswin.windowNumber())
         self.apply_style()
@@ -329,13 +338,16 @@ class OverlayWindow:
 
     def hide(self):
         if self.shown:
-            if sys.platform == "darwin":
-                if self._nswindow is not None:
-                    self._nswindow.orderOut_(None)
-            else:
-                capture.show_window(self.hwnd, 0)
             self.shown = False
             self.shown_game = None
+            if sys.platform == "darwin":
+                nswin = self._nswindow
+                if nswin is not None:
+                    capture.mac_defer_window_op(
+                        lambda w=nswin: w.orderOut_(None) if self._nswindow is w and not self.shown else None
+                    )
+            else:
+                capture.show_window(self.hwnd, 0)
         self.drag = None
         self._mac_drag_pos = None
         self.wheel_delta = 0
@@ -417,8 +429,11 @@ class OverlayWindow:
             self.affinity = cfg["exclude_capture"]
             if sys.platform == "darwin" and self._nswindow is not None:
                 import AppKit
+                nswin = self._nswindow
                 sharing = AppKit.NSWindowSharingNone if self.affinity else AppKit.NSWindowSharingReadOnly
-                self._nswindow.setSharingType_(sharing)
+                capture.mac_defer_window_op(
+                    lambda w=nswin, s=sharing: w.setSharingType_(s) if self._nswindow is w else None
+                )
                 self.affinity_error = False
             elif hasattr(self, "set_affinity"):
                 self.affinity_error = not self.set_affinity(self.hwnd, 0x11 if self.affinity else 0)
@@ -429,8 +444,11 @@ class OverlayWindow:
         if rect != self.rect or not self.shown:
             if sys.platform == "darwin" and self._nswindow is not None:
                 self.window.geometry(f"{rect[2]}x{rect[3]}+{rect[0]}+{rect[1]}")
-                self._nswindow.orderFrontRegardless()
                 self.rect, self.shown = rect, True
+                nswin = self._nswindow
+                capture.mac_defer_window_op(
+                    lambda w=nswin: w.orderFrontRegardless() if self._nswindow is w and self.shown else None
+                )
             else:
                 if self.rect is None or rect[2:] != self.rect[2:]:
                     self.window.geometry(f"{rect[2]}x{rect[3]}")
@@ -485,7 +503,7 @@ class OverlayWindow:
                 self.failed = True
                 if self.window is not None:
                     self.window.destroy()
-                self.hwnd = self.window = None
+                self.hwnd = self.window = self._nswindow = None
 
     def shortcut_reminder(self, now):
         if self.shown and (now < self.hotkey_hint_until or self.settings["hotkey_footer"]):

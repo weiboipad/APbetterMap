@@ -49,11 +49,11 @@ class RegionZoomTests(unittest.TestCase):
                 self.assertAlmostEqual(win.zoom, 0.6)
                 arrive("xll")  # 第一次进村：默认放大
                 self.assertAlmostEqual(win.zoom, 1.2)
-                self.assertAlmostEqual(win.overlay.settings["zoom"], 1.0)
+                self.assertAlmostEqual(win.overlay.settings["zoom"], 0.6)
                 win.zoom, win.overlay.settings["zoom"] = 1.5, 0.8  # 在村里手动调整
                 arrive("fls")  # 回到野外：不受村子缩放影响
                 self.assertAlmostEqual(win.zoom, 0.6)
-                self.assertAlmostEqual(win.overlay.settings["zoom"], 0.5)
+                self.assertAlmostEqual(win.overlay.settings["zoom"], 0.3)
                 arrive("xll")  # 再进村：沿用刚才手动调的值
                 self.assertAlmostEqual(win.zoom, 1.5)
                 self.assertAlmostEqual(win.overlay.settings["zoom"], 0.8)

@@ -1,4 +1,5 @@
 """macOS 平台原生能力集成测试（Quartz 窗口、Carbon 快捷键、NSWindow 悬浮窗、Apple Vision OCR、字体与路径）。"""
+import subprocess
 import sys
 import tkinter as tk
 import unittest
@@ -72,6 +73,59 @@ class MacOSPlatformTests(unittest.TestCase):
         overlay.hide()
         if overlay.window is not None:
             overlay.window.destroy()
+
+    def test_macos_overlay_show_hide_no_tkinter_gil_crash(self):
+        """回归测试：Tk 回调中有待处理的 <Configure> 布局时，显示/隐藏/改共享属性不得触发 PyEval_RestoreThread 崩溃。"""
+        script = """
+import tkinter as tk
+from unittest.mock import patch
+from bsm import capture
+from bsm.overlay import OverlayWindow
+from bsm.store import overlay_defaults
+
+root = tk.Tk()
+root.geometry("300x300+100+100")
+lbl = tk.Label(root, text="probe")
+lbl.place(x=10, y=10, width=100, height=30)
+configured = []
+lbl.bind("<Configure>", lambda e: configured.append(e.width))
+
+cfg = {**overlay_defaults(), "enabled": True, "exclude_capture": True}
+ov = OverlayWindow(root, cfg, lambda: None)
+ov.preview = True
+
+def step_show():
+    lbl.place(x=10, y=10, width=160, height=40)
+    with patch.object(capture, "window_client", return_value=(100, 100, 800, 600)), \\
+         patch.object(capture, "foreground", return_value=12345):
+        ov.update(1.0, (12345, (100, 100, 800, 600), None), None, None, {}, lambda *a: ([], set()), 0)
+    root.after(150, step_hide)
+
+def step_hide():
+    assert ov._nswindow is not None
+    assert ov._nswindow.isVisible(), "overlay should become visible"
+    lbl.place(x=10, y=10, width=180, height=40)
+    ov.hide()
+    root.after(120, step_finish)
+
+def step_finish():
+    assert not ov._nswindow.isVisible(), "overlay should hide cleanly"
+    assert 160 in configured and 180 in configured, f"unexpected configure events: {configured}"
+    print("OK")
+    root.quit()
+
+root.after(100, step_show)
+root.mainloop()
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(
+            proc.returncode, 0,
+            f"子进程异常退出 rc={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}",
+        )
+        self.assertIn("OK", proc.stdout)
 
     def test_macos_fonts_theme_and_geometry(self):
         from bsm.render import ui_font

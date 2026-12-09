@@ -37,7 +37,7 @@ def _stamp():
 
 def overlay_defaults():
     return {"enabled": False, "x": .025, "y": .32, "w": 0, "h": 0,
-            "opacity": .85, "zoom": .5, "exclude_capture": False, "hotkey_footer": False,
+            "opacity": .85, "zoom": .3, "exclude_capture": False, "hotkey_footer": False,
             "hotkey": DEFAULT_OVERLAY_KEY, "done_hotkey": DEFAULT_DONE_KEY}
 
 
