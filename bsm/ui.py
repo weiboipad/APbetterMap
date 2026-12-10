@@ -2749,14 +2749,15 @@ class MapWindow:
         zoom = min(5, max(minimum, old * 1.16**steps))
         if self.fix is None:
             self.preview_zoom = zoom
+            if self.follow:
+                self.zoom = zoom
         else:
             self.zoom = zoom
-        self.follow = False
-        self.update_follow()
-        ax, ay = anchor if anchor is not None else (width/2, height/2)
-        x, y = ax-width/2, ay-height/2
-        scale = 1/old - 1/zoom
-        self.center = self.clamped(self.center[0]+x*scale, self.center[1]+y*scale)
+        if not self.follow or not (self.fix or getattr(self, "last_fix", None)):
+            ax, ay = anchor if anchor is not None else (width/2, height/2)
+            x, y = ax-width/2, ay-height/2
+            scale = 1/old - 1/zoom
+            self.center = self.clamped(self.center[0]+x*scale, self.center[1]+y*scale)
         self.hide_tooltip()
         self.request_draw()
 

@@ -209,10 +209,12 @@ function follow(value) {
 $("follow").onclick = () => follow(!following);
 function zoomAt(scale, oldX, oldY, x = oldX, y = oldY) {
   const next = Math.max(minZoom(), Math.min(5, zoom * scale));
-  center(cx + (oldX - width / 2) / zoom - (x - width / 2) / next,
-         cy + (oldY - height / 2) / zoom - (y - height / 2) / next);
+  if (!following || !player) {
+    center(cx + (oldX - width / 2) / zoom - (x - width / 2) / next,
+           cy + (oldY - height / 2) / zoom - (y - height / 2) / next);
+  }
   zoom = next;
-  follow(false);
+  needsDraw = true;
 }
 
 function trace(path, lines, closed) {
