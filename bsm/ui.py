@@ -447,6 +447,10 @@ class MapWindow:
         if sys.platform == "darwin":
             root.bind("<Command-f>", self.focus_search)
             root.bind("<Command-z>", undo_handler)
+            try:
+                root.createcommand("::tk::mac::ReopenApplication", self.restore_from_dock)
+            except tk.TclError:
+                pass
         root.bind("<KeyPress-f>", self.follow_key)
         root.bind("<KeyPress-h>", self.hide_key)
         root.bind("<space>", self.done_space)
@@ -2459,6 +2463,41 @@ class MapWindow:
         if self.notice_banner is not None:
             self.notice_banner.destroy()
             self.notice_banner = None
+
+    def restore_from_dock(self):
+        """macOS 点击程序坞图标时恢复最小化/隐藏的主窗口并置前。"""
+        try:
+            if not self.root.winfo_exists():
+                return
+            self.root.deiconify()
+            try:
+                self.root.state("normal")
+            except tk.TclError:
+                pass
+            self.root.lift()
+            self.root.focus_force()
+        except tk.TclError:
+            return
+        if sys.platform == "darwin":
+            from .capture import mac_defer_window_op
+
+            def _restore_native():
+                import AppKit
+                app = AppKit.NSApp()
+                if app is None:
+                    return
+                app.unhide_(None)
+                for win in app.windows():
+                    title = str(win.title() or "")
+                    if title == "APbetterMap · 悬浮小地图":
+                        continue
+                    if win.isMiniaturized():
+                        win.deminiaturize_(None)
+                    if title.startswith("蓝原更好的地图") or win.canBecomeMainWindow():
+                        win.makeKeyAndOrderFront_(None)
+                app.activateIgnoringOtherApps_(True)
+
+            mac_defer_window_op(_restore_native)
 
     def show(self, previous=None):
         previous = previous or foreground()

@@ -986,6 +986,7 @@ def bring_existing_window_to_front():
                 name = str(running.localizedName() or "")
                 bid = str(running.bundleIdentifier() or "")
                 if "apbettermap" in name.casefold() or "apbettermap" in bid.casefold():
+                    running.unhide()
                     running.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
                     return
         except Exception:  # noqa: BLE001

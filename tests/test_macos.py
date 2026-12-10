@@ -186,6 +186,21 @@ root.mainloop()
         borderless = np.full((600, 800, 3), 80, dtype=np.uint8)
         self.assertEqual(_mac_titlebar_height(borderless), 0)
 
+    def test_dock_reopen_restores_minimized_window(self):
+        from bsm.ui import MapWindow
+        root = tk.Tk()
+        root.title("蓝原更好的地图 · APbetterMap")
+        self.addCleanup(root.destroy)
+        win = MapWindow.__new__(MapWindow)
+        win.root = root
+        root.createcommand("::tk::mac::ReopenApplication", win.restore_from_dock)
+        root.iconify()
+        root.update()
+        self.assertEqual(root.state(), "iconic")
+        root.tk.call("::tk::mac::ReopenApplication")
+        root.update()
+        self.assertEqual(root.state(), "normal")
+
 
 if __name__ == "__main__":
     unittest.main()
