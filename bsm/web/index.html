@@ -677,7 +677,7 @@ function useState(next) {
   player = next.fix ? {
     x:next.x, y:next.y, heading:next.heading, now,
     from:previous || {x:next.x, y:next.y, heading:next.heading}
-  } : null;
+  } : (regionChanged ? null : player);
   state = next;
   loadRegions();
   if (firstFix && state.fix) {
@@ -1087,17 +1087,13 @@ function trimTiles() {
   trimImages(tiles, Math.max(TILE_LIMIT, visibleTiles.size + tileLoads), visibleTiles);
 }
 function drawPins() {
-  const cells = new Set(), [left, top] = screen(0, 0);
-  const spacing = zoom < .25 ? 28 : 23;
+  const [left, top] = screen(0, 0);
   hits = [];
   function draw(p) {
     const meta = category(p);
     if (zoom < .25 && p.id !== selected && !LANDMARKS.has(meta.group)) return;
     const gx = p.x * zoom, gy = p.y * zoom;
     const x = gx + left, y = gy + top;
-    const cell = Math.floor(gx / spacing) + ":" + Math.floor(gy / spacing);
-    if (cells.has(cell)) return;
-    cells.add(cell);
     if (x < -14 || y < -14 || x > width + 14 || y > height + 14) return;
     const path = iconPath(p);
     const entry = icons.get(path);
@@ -1125,7 +1121,7 @@ function drawPins() {
   if (point) draw(point);
   for (const p of pois) {
     if (p !== point) draw(p);
-    if (hits.length >= 400) break;
+    if (hits.length >= 2000) break;
   }
   trimImages(icons, ICON_LIMIT);
 }

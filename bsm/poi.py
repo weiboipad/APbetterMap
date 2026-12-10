@@ -170,35 +170,24 @@ class POIIndex:
         for ix in range(math.floor((x-dx)/CELL), math.floor((x+dx)/CELL)+1):
             for iy in range(math.floor((y-dy)/CELL), math.floor((y+dy)/CELL)+1):
                 candidates.extend(self.grid.get((ix, iy), ()))
-        occupied = set()
         ranked = []
         for p in candidates:
             if abs(p.x-x) > dx or abs(p.y-y) > dy:
                 continue
             landmark = CATEGORIES.get(p.category, FALLBACK)[0] in LANDMARKS
             if allowed_ids is not None:
-                # 搜索筛选时缩小也保留（防重叠格子仍限制密度），方便一眼看全图分布。
+                # 搜索筛选时缩小也保留，方便一眼看全图分布。
                 if p.id not in allowed_ids or (hide_done and p.id in done and p != selected):
                     continue
             elif p != selected and (not enabled(p.category, filters)
                                     or (hide_done and p.id in done) or (zoom < .25 and not landmark)):
                 continue
-            # 排序只看固定优先级，不看离视图中心多远：移动时显示哪些点保持稳定，不会闪。
+            # 排序只看固定优先级，不看离视图中心多远：移动时显示顺序保持稳定，不会闪。
             ranked.append((p != selected, not landmark, p.category, p.id, p))
         if allowed_ids is None and selected and all(entry[-1] != selected for entry in ranked):
             if abs(selected.x-x) <= dx and abs(selected.y-y) <= dy:
                 ranked.append((False, False, "", selected.id, selected))
-        result = []
-        spacing = 23 if zoom >= .25 else 28
-        for *_, p in sorted(ranked, key=lambda entry: entry[:-1]):
-            # 防重叠格子按地图绝对坐标划分（不随视图中心平移），同理避免闪烁。
-            cell = (math.floor(p.x*zoom/spacing), math.floor(p.y*zoom/spacing))
-            if cell not in occupied:
-                result.append(p)
-                occupied.add(cell)
-                if len(result) == 400:
-                    break
-        return result
+        return [p for *_, p in sorted(ranked, key=lambda entry: entry[:-1])[:2000]]
 
     def nearby(self, x, y, filters, done, limit=10):
         # Visit cells in order of their minimum possible distance from the origin.

@@ -190,6 +190,7 @@ class MapWindow:
         self.generation = 0
         self.region = self.choice if self.choice != "auto" else "xysg"
         self.fix = self.heading = self.selected = None
+        self.last_fix = self.last_heading = None
         self.trail = deque(maxlen=35)
         self.undo_stack = deque(maxlen=30)  # (区域, 点位 id 或 None, 原完成状态或批量快照)
         self.update_events = __import__("queue").SimpleQueue()
@@ -2675,8 +2676,9 @@ class MapWindow:
 
     def recenter(self):
         self.follow = True
-        if self.fix:
-            self.center = self.fix.x, self.fix.y
+        target = self.fix or getattr(self, "last_fix", None)
+        if target and target.region == self.region:
+            self.center = target.x, target.y
         else:
             self.preview_zoom = None
             self.center = (SIZE/2, SIZE/2)
@@ -4559,6 +4561,9 @@ class MapWindow:
                         self.request_draw()
                     if fix:
                         previous = self.fix
+                        self.last_fix = fix
+                        if heading is not None:
+                            self.last_heading = heading
                         self.set_region(fix.region)
                         if previous is None and self.follow:
                             self.center = (fix.x, fix.y)
@@ -4726,9 +4731,11 @@ class MapWindow:
             c.tag_raise(self.done_ring)
         else:
             c.itemconfigure(self.done_ring, state="hidden")
-        if self.fix and self.fix.region == self.region:
-            x, y = screen(self.fix.x, self.fix.y)
-            step = None if self.heading is None else round(self.heading/5) % 72
+        shown_fix = self.fix or getattr(self, "last_fix", None)
+        if shown_fix and shown_fix.region == self.region:
+            x, y = screen(shown_fix.x, shown_fix.y)
+            shown_heading = self.heading if self.fix is not None else getattr(self, "last_heading", None)
+            step = None if shown_heading is None else round(shown_heading/5) % 72
             if step not in self.player_photos:
                 self.player_photos[step] = ImageTk.PhotoImage(player_marker(step), master=self.root)
             c.itemconfigure(self.player, image=self.player_photos[step], state="normal")
