@@ -20,6 +20,10 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 from bsm.fork_version import APP_VERSION as VERSION  # noqa: E402
 from bsm.update import UPSTREAM_REPO, USER_AGENT, assets_bundle, latest_release  # noqa: E402
 
@@ -90,7 +94,9 @@ def prepare_assets(
     maps_dir = ROOT / "maps"
     build_dir = ROOT / "build"
     build_dir.mkdir(parents=True, exist_ok=True)
-    notice_path = notice_out or (build_dir / NOTICE_NAME)
+    # 临时文件用纯 ASCII 名称，避免英文 Windows 下 ISCC 命令行参数受系统代码页影响；
+    # 安装包通过 APbetterMap.iss 的 DestName、便携包通过 arcname 还原为「素材来源与免责声明.txt」。
+    notice_path = notice_out or (build_dir / "NOTICE.txt")
 
     zip_path = assets_zip
     if zip_path is None and fetch:
