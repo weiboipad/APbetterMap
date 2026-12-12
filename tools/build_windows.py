@@ -20,8 +20,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from bsm.update import USER_AGENT, assets_bundle, latest_release  # noqa: E402
-from bsm.version import VERSION  # noqa: E402
+from bsm.fork_version import APP_VERSION as VERSION  # noqa: E402
+from bsm.update import UPSTREAM_REPO, USER_AGENT, assets_bundle, latest_release  # noqa: E402
 
 APP_NAME = "APbetterMap"
 NOTICE_NAME = "素材来源与免责声明.txt"
@@ -94,7 +94,7 @@ def prepare_assets(
 
     zip_path = assets_zip
     if zip_path is None and fetch:
-        release = latest_release(timeout=20, opener=_github_opener)
+        release = latest_release(timeout=20, opener=_github_opener, repo=UPSTREAM_REPO)
         bundle = assets_bundle(release)
         if bundle is None:
             raise RuntimeError(f"上游最新 Release ({release.get('tag')}) 中未找到 APbetterMap-assets-*.zip")

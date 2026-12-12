@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "构建完成后同步创建/更新 GitHub Release（按 bsm/version.py 版本号打标签）"
+        description: "构建完成后同步创建/更新 GitHub Release（按 bsm/fork_version.py 完整版本号打标签）"
         type: boolean
         default: false
   push:
@@ -184,7 +184,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            VER="$(python3 -c 'import re, pathlib; m = re.search(r"VERSION\s*=\s*\"([^\"]+)\"", pathlib.Path("bsm/version.py").read_text(encoding="utf-8")); print(m.group(1))')"
+            VER="$(python3 -c 'from bsm.fork_version import APP_VERSION; print(APP_VERSION)')"
             TAG="v${VER}"
           fi
           echo "Publishing release for tag: ${TAG}"

@@ -259,9 +259,20 @@ def download_bundle(progress, stop_event, *, root=ROOT / "maps", release=None, o
 
     返回新写入的文件数。取消时返回 0；找不到素材包或网络失败时抛出异常，由调用方改用原站备用。
     """
-    from .update import assets_bundle, latest_release
-    release = release or latest_release(opener=opener)
-    bundle = assets_bundle(release)
+    from .update import REPO, UPSTREAM_REPO, assets_bundle, latest_release
+    bundle = None
+    if release is not None:
+        bundle = assets_bundle(release)
+    else:
+        try:
+            release = latest_release(opener=opener)
+            bundle = assets_bundle(release)
+        except HTTPError as error:
+            error.close()
+            if opener is not urlopen or error.code != 404 or UPSTREAM_REPO == REPO:
+                raise
+        if bundle is None and opener is urlopen and UPSTREAM_REPO != REPO:
+            bundle = assets_bundle(latest_release(opener=opener, repo=UPSTREAM_REPO))
     if bundle is None:
         raise LookupError("最新发布里没有素材包")
     root = Path(root)

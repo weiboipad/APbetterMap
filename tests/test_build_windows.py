@@ -121,5 +121,27 @@ class BuildWindowsTests(unittest.TestCase):
                 self.assertIn(f"/O{fake_root / 'dist'}", captured["cmd"])
 
 
+class ForkVersionAndUpdateTests(unittest.TestCase):
+    def test_four_part_version_parsing_and_comparison(self):
+        from bsm import fork_version, update
+
+        self.assertEqual(fork_version.APP_VERSION, f"{fork_version.UPSTREAM_VERSION}.{fork_version.FORK_REV}")
+        self.assertEqual(update.REPO, "weiboipad/APbetterMap")
+        self.assertEqual(update.UPSTREAM_REPO, "KaCarl19/APbetterMap")
+
+        self.assertEqual(update.parse_version("v1.8.1"), (1, 8, 1, 0))
+        self.assertEqual(update.parse_version("v1.8.1.2"), (1, 8, 1, 2))
+        self.assertEqual(update.parse_version("v2.0"), (2, 0, 0, 0))
+        self.assertIsNone(update.parse_version("nightly"))
+
+        self.assertTrue(update.is_newer("v1.8.1.1", "1.8.1"))
+        self.assertTrue(update.is_newer("v1.8.1.2", "1.8.1.1"))
+        self.assertTrue(update.is_newer("v1.8.2", "1.8.1.9"))
+        self.assertTrue(update.is_newer("v1.8.2.1", "1.8.2"))
+        self.assertFalse(update.is_newer("v1.8.1.1", "1.8.1.1"))
+        self.assertFalse(update.is_newer("v1.8.1", "1.8.1.1"))
+        self.assertFalse(update.is_newer("v1.8.1.0", "1.8.1"))
+
+
 if __name__ == "__main__":
     unittest.main()

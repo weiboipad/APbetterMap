@@ -17,7 +17,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from bsm.version import VERSION  # noqa: E402
+from bsm.fork_version import APP_VERSION as VERSION  # noqa: E402
 
 BUNDLE_ID = "com.apbettermap.app"
 APP_NAME = "APbetterMap"
