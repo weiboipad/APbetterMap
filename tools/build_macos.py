@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -147,16 +148,24 @@ def build_app(*, clean: bool = True, create_dmg: bool = False, sign_identity: st
             stage.mkdir()
             shutil.copytree(app_bundle, stage / app_bundle.name, symlinks=True)
             (stage / "Applications").symlink_to("/Applications")
-            subprocess.run(
-                [
-                    "hdiutil", "create",
-                    "-volname", DISPLAY_NAME,
-                    "-srcfolder", str(stage),
-                    "-ov", "-format", "UDZO",
-                    str(dmg_path),
-                ],
-                check=True,
-            )
+            cmd_dmg = [
+                "hdiutil", "create",
+                "-volname", DISPLAY_NAME,
+                "-srcfolder", str(stage),
+                "-ov", "-format", "UDZO",
+                str(dmg_path),
+            ]
+            for attempt in range(1, 4):
+                try:
+                    subprocess.run(cmd_dmg, check=True)
+                    break
+                except subprocess.CalledProcessError:
+                    if attempt == 3:
+                        raise
+                    print(f"hdiutil 第 {attempt} 次打包失败（常见于 macOS CI 磁盘暂忙），等待重试 ...")
+                    if dmg_path.exists():
+                        dmg_path.unlink()
+                    time.sleep(5)
         print(f"DMG 构建完成：{dmg_path}")
     return app_bundle
 
