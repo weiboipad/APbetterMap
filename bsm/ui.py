@@ -44,7 +44,7 @@ from .store import (DRAW_COLORS, MAIN_OPACITY_MAX, MAIN_OPACITY_MIN, MAIN_OPACIT
                     shown_saved_routes, toggle_saved_route, write_marker_file)
 from .drawing import new_stroke
 from .theme import C, UI_FONT, apply_theme, dark_title, recolor, set_noactivate, set_palette
-from .version import VERSION
+from .fork_version import APP_VERSION as VERSION
 from . import widgets
 from .widgets import (DarkList, Pill, Row, SearchField, Segmented, StatusChip, layer_groups, rounded,
                       px, rounded_coords)

@@ -15,7 +15,7 @@ import numpy as np
 from . import capture
 from .locator import CENTER, RADIUS, base_mask, normalized, visibility_quadrants
 from .mapdata import ROOT
-from .version import VERSION
+from .fork_version import APP_VERSION as VERSION
 
 
 def masked_minimap(frame):

@@ -1,0 +1,200 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "构建完成后同步创建/更新 GitHub Release（按 bsm/fork_version.py 完整版本号打标签）"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements-windows.txt"
+
+      - name: Install Windows dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-windows.txt
+
+      - name: Verify Python runtime imports
+        shell: pwsh
+        run: |
+          python -c "import tkinter, cv2, numpy, mss, PIL; import winrt.windows.media.ocr; print('Tk:', tkinter.TkVersion)"
+
+      - name: Install Inno Setup & verify Simplified Chinese language file
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Find-Iscc {
+            $dirs = @(
+              "$env:LOCALAPPDATA\Programs\Inno Setup 7",
+              "$env:ProgramFiles\Inno Setup 7",
+              "${env:ProgramFiles(x86)}\Inno Setup 7",
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6",
+              "$env:ProgramFiles\Inno Setup 6",
+              "${env:ProgramFiles(x86)}\Inno Setup 6"
+            )
+            foreach ($dir in $dirs) {
+              $exe = Join-Path $dir "ISCC.exe"
+              if (Test-Path $exe) {
+                return $exe
+              }
+            }
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            return $null
+          }
+
+          $iscc = Find-Iscc
+          if (-not $iscc -or ($iscc -notmatch "Inno Setup 7")) {
+            Write-Host "Installing Inno Setup 7 via winget ..."
+            winget install --id JRSoftware.InnoSetup.7 -e --silent --accept-package-agreements --accept-source-agreements
+            $global:LASTEXITCODE = 0
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            Write-Host "Fallback: installing Inno Setup via winget JRSoftware.InnoSetup ..."
+            winget install --id JRSoftware.InnoSetup -e --silent --accept-package-agreements --accept-source-agreements
+            $global:LASTEXITCODE = 0
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            Write-Host "Fallback: installing Inno Setup via choco ..."
+            choco install innosetup -y
+            $global:LASTEXITCODE = 0
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            Write-Host "Fallback: downloading Inno Setup installer directly from jrsoftware.org ..."
+            $installer = Join-Path $env:TEMP "innosetup-installer.exe"
+            Invoke-WebRequest -Uri "https://jrsoftware.org/download.php/is.exe" -OutFile $installer -UseBasicParsing
+            Start-Process -FilePath $installer -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            throw "Failed to install or locate ISCC.exe"
+          }
+
+          $isccDir = Split-Path -Parent $iscc
+          Write-Host "Using ISCC: $iscc"
+          echo "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
+          echo "$isccDir" >> $env:GITHUB_PATH
+
+          $langDir = Join-Path $isccDir "Languages"
+          $chsIsl = Join-Path $langDir "ChineseSimplified.isl"
+          if (-not (Test-Path $chsIsl)) {
+            Write-Host "ChineseSimplified.isl missing in $langDir, downloading official translation ..."
+            New-Item -ItemType Directory -Force -Path $langDir | Out-Null
+            $urls = @(
+              "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl",
+              "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl"
+            )
+            $downloaded = $false
+            foreach ($url in $urls) {
+              try {
+                Invoke-WebRequest -Uri $url -OutFile $chsIsl -UseBasicParsing
+                $downloaded = $true
+                break
+              } catch {
+                Write-Host "Failed from $url : $_"
+              }
+            }
+            if (-not $downloaded) {
+              throw "Unable to obtain ChineseSimplified.isl"
+            }
+          }
+
+      - name: Build Windows portable zip & setup installer
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python tools/build_windows.py --all
+
+      - name: Verify Windows artifacts
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\APbetterMap-v*-win64-*.zip, dist\APbetterMap-v*-win64-*.exe | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: APbetterMap-windows-x64
+          path: |
+            dist/APbetterMap-v*-win64-full.zip
+            dist/APbetterMap-v*-win64-setup.exe
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VER="$(python3 -c 'from bsm.fork_version import APP_VERSION; print(APP_VERSION)')"
+            TAG="v${VER}"
+          fi
+          echo "Publishing release for tag: ${TAG}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "APbetterMap ${TAG}" \
+              --generate-notes
+          fi
