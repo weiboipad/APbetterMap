@@ -620,11 +620,11 @@ class MapWindow:
             label = self.sweep_radii[key] = ttk.Label(row, text=title, anchor="center", font=widgets.FONT)
             label.pack(side="left")
             Pill(row, lambda k=key: self.change_sweep_radius(k, SCAN_METERS_STEP), "+", compact=True).pack(side="left")
-        # 移动方式：自动识别失灵（如飞行坐骑界面不同）时可手动指定；不保存，重启后回到自动。
-        self.move_mode, self.detected_mounted, self.mount_pending = "auto", False, False
+        # 移动方式：默认使用骑乘探测范围；可按需手动切换为自动识别或步行。
+        self.move_mode, self.detected_mounted, self.mount_pending = "mount", False, False
         move = ttk.Frame(tab)
         move.pack(fill="x", pady=(4, 0))
-        self.move_picker = Segmented(move, MOVE_MODES, self.set_move_mode, "auto", height=round(px(26)))
+        self.move_picker = Segmented(move, MOVE_MODES, self.set_move_mode, "mount", height=round(px(26)))
         self.move_picker.pack(side="left", padx=(0, px(4)))
         Pill(move, self.redetect_mount, "重新识别", compact=True).pack(side="left")
         self.move_info = ttk.Label(maintenance, style="Muted.TLabel", wraplength=px(142), font=widgets.FONT)
