@@ -2520,7 +2520,7 @@ class MapWindow:
             if previous and not mouse_down() and is_window(previous):
                 self.startup_guard_timer = self.root.after(
                     120, lambda: set_foreground(previous) if is_window(previous) else None)
-            self.update_timer = self.root.after(8000, self.start_update_check)
+            self.update_timer = self.root.after(8000, self.update_card.startup)
             return
         with suppress_startup_activation():
             self.root.update_idletasks()

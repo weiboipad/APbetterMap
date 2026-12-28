@@ -201,6 +201,22 @@ root.mainloop()
         root.update()
         self.assertEqual(root.state(), "normal")
 
+    def test_macos_show_schedules_update_card_startup(self):
+        from unittest.mock import Mock
+        from bsm.ui import MapWindow
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        win = MapWindow.__new__(MapWindow)
+        win.root = root
+        win.update_card = Mock()
+        win.update_timer = None
+        win.startup_guard_timer = None
+        with patch("bsm.ui.foreground", return_value=None), patch("bsm.ui.dark_title"):
+            win.show()
+        self.assertIsNotNone(win.update_timer)
+        root.after_cancel(win.update_timer)
+
 
 if __name__ == "__main__":
     unittest.main()
