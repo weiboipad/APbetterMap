@@ -12,7 +12,7 @@ import sys
 import numpy as np
 
 from .calibrate import (calibrate_cloud_minimap, calibrate_minimap, clipped_roi, game_viewport, pad_roi, plausible,
-                        prior_circle, prior_distance, roi_bounds, search_size)
+                        prior_circle, prior_distance, roi_bounds, search_size, viewport_candidates)
 from . import config
 from .config import load, save_calibration
 from .mount import mount_crop
@@ -565,6 +565,18 @@ def cloud_page(title):
             and not any(word in title for word in NOT_CLOUD_PAGE))
 
 
+CLOUD_GAME_URL = "https://azurpromilia.manjuu.com/cloudgame"
+# 官方网页云游戏的标签页标题就是「云·蓝色星原」（浏览器会在后面加自己的名字）。
+# 只认开头，搜索结果、视频、攻略页都不会被当成游戏。
+CLOUD_GAME_TITLE = re.compile(r"云\s*[·•・‧]\s*(?:蓝色星原|azur[\s_-]*promilia)")
+
+
+def cloud_game_page(title):
+    title = title.strip().casefold()
+    return bool(CLOUD_GAME_TITLE.match(title)) and not any(
+        word in title for word in (*NOT_CLOUD_PAGE, "搜索", "search"))
+
+
 def browser_window(class_name):
     name = class_name.casefold()
     return name == "mozillawindowclass" or name.startswith("chrome_widgetwin_")
@@ -720,6 +732,20 @@ def find_game(preferred=None):
     return max(candidates, default=(False, 0, None))[2]
 
 
+def find_cloud_page(windows=None):
+    """浏览器当前标签页是官方网页云游戏时返回它的窗口；切到别的标签页后标题变了，自然不再匹配。"""
+    front = foreground()
+    return max(((hwnd == front, width * height, hwnd)
+                for hwnd, stem, kind, title, width, height in (list_windows() if windows is None else windows)
+                if (browser_window(kind) or web_browser(stem)) and cloud_game_page(title)),
+               default=(False, 0, None))[2]
+
+
+def near_rect(first, second, tolerance=8):
+    return (first is None) == (second is None) and (
+        first is None or all(abs(a - b) <= tolerance for a, b in zip(first, second)))
+
+
 def window_client(hwnd):
     if sys.platform == "darwin":
         entry = _mac_window_entry(hwnd, on_screen_only=True)
@@ -767,7 +793,10 @@ class Capture:
         self.cloud = False
         self.browser_cloud = False
         self._mac_window_capture = False
+        self.auto_cloud = None         # 自动识别到的网页云游戏窗口
+        self.cloud_diagnostics = None
         self.viewport = None
+        self.rejected_viewport = None  # 校准时确认对不上小地图的画面矩形
         self.next_viewport_check = 0
         self.viewport_misses = 0
         self.overlay_rect = None
@@ -918,12 +947,22 @@ class Capture:
         overlay = getattr(self, "overlay_rect", None)
         return overlay is not None and intersects_roi(overlay, (left, top, width, height), margin=0)
 
+    def _grab_masked(self, left, top, width, height):
+        """截整个区域；悬浮窗盖住的部分涂黑，免得把悬浮窗里的地图当成游戏画面。"""
+        frame = self._grab(dict(left=left, top=top, width=width, height=height))
+        if not (sys.platform == "darwin" and getattr(self, "_mac_window_capture", False)) and self.occluded(left, top, width, height):
+            ox, oy, ow, oh = self.overlay_rect
+            frame[max(0, oy-top):max(0, oy-top+oh), max(0, ox-left):max(0, ox-left+ow)] = 0
+        return frame
+
+    def game_rect(self, client):
+        """游戏画面在窗口里的位置 (x, y, 宽, 高)：电脑客户端占满窗口，网页云游戏要去掉标签栏和黑边。"""
+        viewport = self.viewport if self.cloud else None
+        return tuple(viewport) if viewport else (0, 0, *client[2:])
+
     def _calibrate(self, left, top, width, height, size, *, recover=False, cloud_frame=None):
         if self.cloud:
-            if not (sys.platform == "darwin" and self._mac_window_capture) and self.occluded(left, top, width, height):
-                return
-            frame = cloud_frame if cloud_frame is not None else self._grab(
-                dict(left=left, top=top, width=width, height=height))
+            frame = cloud_frame if cloud_frame is not None else self._grab_masked(left, top, width, height)
             self.dark_client = CaptureHealth.dark(frame)
             detection, source, self.viewport = calibrate_cloud_minimap(frame)
             if detection is None and sys.platform == "darwin":
@@ -941,6 +980,12 @@ class Capture:
                         detection = (x, y + off, radius, score)
                         source = f"mac-tb-{src}"
                         break
+            if detection is not None:
+                x1, y1, x2, y2 = roi_bounds(*detection[:3])
+                if not (sys.platform == "darwin" and getattr(self, "_mac_window_capture", False)) and self.occluded(left + x1, top + y1, x2 - x1, y2 - y1):
+                    detection = None  # 悬浮窗压在这个位置上，认出来的不可信
+            self.rejected_viewport = (game_viewport(frame) if detection is not None and self.viewport is None
+                                      else None)
             if detection is not None:
                 self._use_circle(size, detection[:3], source)
             self.client_key = (*self.client_key[:6], self.viewport)
@@ -1001,7 +1046,8 @@ class Capture:
             return down, tapped
         return None
 
-    def grab_client(self, mount_only=False, *, region=None):
+    def grab_client(self, mount_only=False, *, region=None, mask_overlay=False):
+        """mask_overlay：悬浮窗盖住一部分时涂黑那部分继续用；默认直接放弃这一帧。"""
         hwnd, client, _ = self.window_snapshot
         if not hwnd or not client or foreground() != hwnd:
             return None
@@ -1012,10 +1058,12 @@ class Capture:
         elif region is not None:
             x, y, width, height = region
             left, top = left + x, top + y
-        if not (sys.platform == "darwin" and self._mac_window_capture) and self.occluded(left, top, width, height):
+        if not mask_overlay and not (sys.platform == "darwin" and getattr(self, "_mac_window_capture", False)) and self.occluded(left, top, width, height):
             return None
         from mss.exception import ScreenShotError
         try:
+            if mask_overlay:
+                return self._grab_masked(left, top, width, height)
             return self._grab(dict(left=left, top=top, width=width, height=height))
         except ScreenShotError:
             return None
@@ -1053,10 +1101,17 @@ class Capture:
         preference = self.preferred_window
         if now >= self.next_find:
             self.hwnd = find_game(preference)
+            self.auto_cloud = None
+            if self.hwnd is None:
+                self.hwnd = self.auto_cloud = find_cloud_page()
             self.next_find = now + 1
-        cloud = bool(isinstance(preference, GameWindowPreference) and self.hwnd
-                     and preference.hwnd == self.hwnd and preference["class"] not in ENGINE_CLASSES)
-        browser_cloud = bool(cloud and web_browser(preference["exe_stem"])) if isinstance(preference, GameWindowPreference) else False
+        cloud = bool(self.hwnd and (self.hwnd == self.auto_cloud or (
+            isinstance(preference, GameWindowPreference) and preference.hwnd == self.hwnd
+            and preference["class"] not in ENGINE_CLASSES)))
+        browser_cloud = bool(self.hwnd and (
+            self.hwnd == self.auto_cloud
+            or (cloud and isinstance(preference, GameWindowPreference)
+                and web_browser(preference["exe_stem"]))))
         if not cloud and sys.platform == "darwin" and self.hwnd:
             entry = _mac_window_entry(self.hwnd, on_screen_only=True)
             if entry is not None:
@@ -1067,6 +1122,7 @@ class Capture:
                         or is_browser):
                     cloud = True
                     browser_cloud = is_browser
+        self.cloud_diagnostics = None
         self.is_foreground = self.foreground_now()
         client = window_client(self.hwnd)
         if client is None:
@@ -1098,7 +1154,7 @@ class Capture:
             old_key = self.client_key
             self.cloud = cloud
             self.browser_cloud = browser_cloud
-            self.viewport = None
+            self.viewport = self.rejected_viewport = None
             self.next_viewport_check = now
             self.viewport_misses = 0
             self.dark_client = False
@@ -1125,19 +1181,16 @@ class Capture:
                     if not self.check_cache:
                         self._use_circle(size, self.circle, "cache")
         cloud_frame = None
-        # 仅在定位已中断时才重新检查黑边视口，避免正常定位期间误清空已校准的小地图圆。
-        viewport_due = now >= getattr(self, "next_viewport_check", 0)
-        viewport_needed = now - self.last_good >= 5
-        if (cloud and self.circle is not None and self.circle_source != "manual"
-                and self.is_foreground and viewport_due and viewport_needed
-                and not self.occluded(*client)):
+        if (cloud and self.circle is not None and self.is_foreground
+                and now >= getattr(self, "next_viewport_check", 0)):
             self.next_viewport_check = now + 2
-            cloud_frame = self._grab(dict(left=left, top=top, width=width, height=height))
+            cloud_frame = self._grab_masked(*client)
             self.dark_client = CaptureHealth.dark(cloud_frame)
             viewport = game_viewport(cloud_frame)
             self.viewport_misses = self.viewport_misses + 1 if viewport is None else 0
             changed = (self.viewport is not None and self.viewport_misses >= 2 if viewport is None
-                       else self.viewport is None or any(abs(a - b) > 8 for a, b in zip(viewport, self.viewport)))
+                       else not near_rect(viewport, self.rejected_viewport if self.viewport is None else self.viewport)
+                       and not any(near_rect(other, self.viewport) for other in viewport_candidates(cloud_frame)))
             if changed:
                 self.viewport = viewport
                 self.client_key = (*key, viewport)
@@ -1170,7 +1223,9 @@ class Capture:
             preference.diagnostics = ({
                 "window_type": "云游戏窗口", "viewport_rect": self.viewport,
                 "window_class": preference["class"], "window_exe_stem": preference["exe_stem"],
-            } if cloud else None)
+            } if cloud and not self.auto_cloud else None)
+        if self.auto_cloud:
+            self.cloud_diagnostics = {"window_type": "云游戏窗口", "viewport_rect": self.viewport}
         if cloud and self.circle is None:
             self._window_snapshot = (self.hwnd, client, None)
             return None, "小地图不可见"
