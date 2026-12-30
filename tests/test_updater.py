@@ -46,37 +46,47 @@ def opener(mirror_payload, github_payload, requests=None):
 
 
 class QueryTests(unittest.TestCase):
+    def test_fork_default_checks_only_current_github_repo(self):
+        self.assertFalse(update.MIRROR_ENABLED)
+        seen = []
+        info = update.check(SECRET, "zip", opener(mirror("v99.0.0"), github("v1.9.2.1"), seen))
+        self.assertEqual(seen, [f"https://api.github.com/repos/{update.REPO}/releases/latest"])
+        self.assertEqual(info["tag"], "v1.9.2.1")
+        self.assertEqual(info["page"], f"https://github.com/{update.REPO}/releases/tag/v1.9.2.1")
+        self.assertIsNone(info["mirror"])
+        self.assertTrue(info["github"]["url"].startswith(f"https://github.com/{update.REPO}/"))
+
     def test_request_matches_uploaded_packages(self):
         for kind, arch in (("setup", "x64"), ("zip", "")):
             seen = []
-            update.check(SECRET, kind, opener(mirror("v9.0.0"), github("v9.0.0"), seen))
+            update.check(SECRET, kind, opener(mirror("v9.0.0"), github("v9.0.0"), seen), use_mirror=True)
             query = parse_qs(urlsplit(seen[0]).query, keep_blank_values=True)
             self.assertEqual((query["os"], query["arch"], query["cdk"]), (["win"], [arch], [SECRET]))
             self.assertNotIn(SECRET, seen[1])  # CDK 只发给 Mirror酱
 
     def test_without_cdk_github_package_is_used(self):
-        info = update.check("", "zip", opener(mirror("v9.0.0"), github("v9.0.0")))
+        info = update.check("", "zip", opener(mirror("v9.0.0"), github("v9.0.0")), use_mirror=True)
         self.assertIsNone(info["mirror"])
         self.assertTrue(info["github"]["url"].endswith("full.zip"))
 
     def test_newest_source_wins_and_stale_package_is_dropped(self):
         old = mirror("v8.0.0", url="https://m/x", sha256="b" * 64)
-        info = update.check(SECRET, "setup", opener(old, github("v9.0.0")))
+        info = update.check(SECRET, "setup", opener(old, github("v9.0.0")), use_mirror=True)
         self.assertEqual(info["tag"], "v9.0.0")
         self.assertIsNone(info["mirror"])
 
     def test_cdk_problem_is_explained_and_github_still_works(self):
         body = reply({"code": 7001, "msg": "x", "data": {"version_name": "v9.0.0"}})
         error = HTTPError("https://mirrorchyan.com", 403, "Forbidden", {}, body)
-        info = update.check(SECRET, "zip", opener(error, github("v9.0.0")))
+        info = update.check(SECRET, "zip", opener(error, github("v9.0.0")), use_mirror=True)
         self.assertIn("过期", info["problem"])
         self.assertIsNotNone(info["github"])
 
     def test_one_source_down_or_both(self):
-        self.assertEqual(update.check("", "zip", opener(OSError(), github("v9.0.0")))["tag"], "v9.0.0")
-        self.assertEqual(update.check("", "zip", opener(mirror("v9.0.0"), OSError()))["tag"], "v9.0.0")
+        self.assertEqual(update.check("", "zip", opener(OSError(), github("v9.0.0")), use_mirror=True)["tag"], "v9.0.0")
+        self.assertEqual(update.check("", "zip", opener(mirror("v9.0.0"), OSError()), use_mirror=True)["tag"], "v9.0.0")
         with self.assertRaises(ConnectionError):
-            update.check("", "zip", opener(OSError(), OSError()))
+            update.check("", "zip", opener(OSError(), OSError()), use_mirror=True)
 
     def test_unverifiable_or_incremental_package_is_refused(self):
         for data in ({"url": "https://m/x"}, {"url": "http://m/x", "sha256": "b" * 64},
@@ -89,7 +99,7 @@ class QueryTests(unittest.TestCase):
     def test_failures_never_log_the_cdk(self):
         failing = opener(OSError(f"https://x/?cdk={SECRET}"), OSError())
         with self.assertLogs(level="DEBUG") as logs, self.assertRaises(ConnectionError) as caught:
-            update.check(SECRET, "zip", failing)
+            update.check(SECRET, "zip", failing, use_mirror=True)
         self.assertNotIn(SECRET, "\n".join(logs.output))
         self.assertIsNone(caught.exception.__cause__)
 
@@ -128,17 +138,27 @@ NEW = {"APbetterMap.exe": "new exe", "_internal/a.dll": "new a", "maps/tiles/1.p
 
 
 class SettingsTests(unittest.TestCase):
-    def test_settings_carry_over_from_v190(self):
+    def test_fork_settings_force_github_source(self):
         secret = updater.protect(SECRET)
         for settings, expected in (
                 ({}, ("github", False)),
-                ({"mirror_auto": True}, ("github", False)),
-                ({"mirror_cdk": secret, "mirror_auto": True}, ("mirror", True)),
-                ({"mirror_cdk": secret, "mirror_auto": True, "update_source": "github", "update_auto": False},
-                 ("github", False)),
-                ({"update_source": ["bad"], "update_auto": "bad"}, ("github", False))):
+                ({"mirror_cdk": secret, "mirror_auto": True, "update_source": "mirror"}, ("github", False)),
+                ({"update_source": "mirror", "update_auto": True}, ("github", True))):
             card = UpdateCard(Mock(settings=settings))
             self.assertEqual((card.source, card.auto), expected)
+
+    def test_settings_carry_over_from_v190(self):
+        secret = updater.protect(SECRET)
+        with patch.object(update, "MIRROR_ENABLED", True):
+            for settings, expected in (
+                    ({}, ("github", False)),
+                    ({"mirror_auto": True}, ("github", False)),
+                    ({"mirror_cdk": secret, "mirror_auto": True}, ("mirror", True)),
+                    ({"mirror_cdk": secret, "mirror_auto": True, "update_source": "github", "update_auto": False},
+                     ("github", False)),
+                    ({"update_source": ["bad"], "update_auto": "bad"}, ("github", False))):
+                card = UpdateCard(Mock(settings=settings))
+                self.assertEqual((card.source, card.auto), expected)
 
 
 class InstallTests(unittest.TestCase):

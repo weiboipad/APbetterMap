@@ -1,4 +1,4 @@
-﻿; 蓝原更好的地图 APbetterMap 安装包（Inno Setup 7）
+; 蓝原更好的地图 APbetterMap 安装包（Inno Setup 7）
 ; 构建：ISCC.exe /DAppVersion=1.7.4 /DDistDir=<PyInstaller dist\APbetterMap> /DRepoDir=<项目根目录> /DNoticeFile=<素材来源与免责声明.txt> /O<输出目录> installer\APbetterMap.iss
 ; 进度、设置保存在安装目录（data\、config.json），所以默认装到当前用户可写的 %LOCALAPPDATA%\Programs，不需要管理员权限。
 
@@ -21,9 +21,9 @@ AppName=蓝原更好的地图 APbetterMap
 AppVersion={#AppVersion}
 AppVerName=蓝原更好的地图 APbetterMap {#AppVersion}
 AppPublisher=APbetterMap
-AppPublisherURL=https://github.com/KaCarl19/APbetterMap
-AppSupportURL=https://github.com/KaCarl19/APbetterMap/issues
-AppUpdatesURL=https://github.com/KaCarl19/APbetterMap/releases
+AppPublisherURL=https://github.com/weiboipad/APbetterMap
+AppSupportURL=https://github.com/weiboipad/APbetterMap/issues
+AppUpdatesURL=https://github.com/weiboipad/APbetterMap/releases
 DefaultDirName={localappdata}\Programs\APbetterMap
 DefaultGroupName=蓝原更好的地图
 DisableProgramGroupPage=yes

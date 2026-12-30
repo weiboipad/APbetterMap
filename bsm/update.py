@@ -1,7 +1,6 @@
-"""查询最新发布：先问 Mirror酱，再问 GitHub；也用于从发布页下载地图素材包。
+"""查询最新发布：当前 Fork 默认仅查 GitHub（weiboipad/APbetterMap）；上游仓库可同时查 Mirror酱。
 
-只读公开 API。除了玩家自己填的 Mirror酱 CDK，不发送任何本地信息；CDK 和下载地址都不写日志。
-调用方负责放在后台线程里执行。
+只读公开 API。不发送任何本地信息；调用方负责放在后台线程里执行。
 """
 import json
 import logging
@@ -17,6 +16,8 @@ UPSTREAM_REPO = "KaCarl19/APbetterMap"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 USER_AGENT = f"APbetterMap/{VERSION}"  # 如实标明是本软件发出的请求
+# Mirror酱（rid=APbetterMap）仅对应上游 KaCarl19/APbetterMap，Fork 仓库默认禁用以免误检上游版本。
+MIRROR_ENABLED = (REPO == UPSTREAM_REPO)
 MIRROR_API = "https://mirrorchyan.com/api/resources/APbetterMap/latest"
 MIRROR_PAGE = "https://mirrorchyan.com/zh/projects?rid=APbetterMap&source=APbetterMap_update"
 # 和 .github/workflows/mirrorchyan_release.yml 的上传配置对应：安装版 win/x64，免安装版 arch 留空。
@@ -123,17 +124,20 @@ def github_package(release, kind):
     return None
 
 
-def check(cdk="", kind=None, opener=urlopen):
-    """查最新版本：{"tag", "page", "notes", "mirror": 包, "github": 包, "problem"}。两边都失败时抛出异常。
+def check(cdk="", kind=None, opener=urlopen, *, use_mirror=None):
+    """查最新版本：{"tag", "page", "notes", "mirror": 包, "github": 包, "problem"}。查询失败时抛出异常。
 
-    GitHub 每次也问一下：Mirror酱同步可能晚几分钟，而且要准备备用下载。
+    Fork 仓库默认仅查询当前仓库 GitHub Releases（use_mirror=False），避免 Mirror酱 返回上游仓库版本。
     """
+    if use_mirror is None:
+        use_mirror = MIRROR_ENABLED
     mirror = github = failure = None
-    try:
-        mirror = mirror_release(cdk, kind or "zip", opener=opener)
-    except Exception as error:  # noqa: BLE001 — 只记类型：异常文字里可能带着含 CDK 的地址
-        logging.info("Mirror酱检查更新失败：%s", type(error).__name__)
-        failure = error
+    if use_mirror:
+        try:
+            mirror = mirror_release(cdk, kind or "zip", opener=opener)
+        except Exception as error:  # noqa: BLE001 — 只记类型：异常文字里可能带着含 CDK 的地址
+            logging.info("Mirror酱检查更新失败：%s", type(error).__name__)
+            failure = error
     try:
         github = latest_release(opener=opener)
     except Exception as error:  # noqa: BLE001
@@ -141,7 +145,7 @@ def check(cdk="", kind=None, opener=urlopen):
         failure = error
     sources = [source for source in (mirror, github) if source and parse_version(source["tag"])]
     if not sources:
-        raise ConnectionError("检查更新失败") from (None if cdk else failure)
+        raise ConnectionError("检查更新失败") from (None if (use_mirror and cdk) else failure)
     newest = max(sources, key=lambda source: parse_version(source["tag"]))
     version = parse_version(newest["tag"])
 

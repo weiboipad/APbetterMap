@@ -26,10 +26,14 @@ class UpdateCard:
         self.kind = updater.install_kind()
         self.cdk = updater.unprotect(window.settings.get("mirror_cdk"))
         source = window.settings.get("update_source")
-        # v1.9.0 没有来源选项：填过 CDK 的沿用 Mirror酱；那时的自动下载也只对 CDK 生效。
-        self.source = source if source in ("github", "mirror") else "mirror" if self.cdk else "github"
         auto = window.settings.get("update_auto")
-        self.auto = auto if isinstance(auto, bool) else bool(self.cdk) and window.settings.get("mirror_auto") is True
+        if update.MIRROR_ENABLED:
+            # v1.9.0 没有来源选项：填过 CDK 的沿用 Mirror酱；那时的自动下载也只对 CDK 生效。
+            self.source = source if source in ("github", "mirror") else "mirror" if self.cdk else "github"
+            self.auto = auto if isinstance(auto, bool) else bool(self.cdk) and window.settings.get("mirror_auto") is True
+        else:
+            self.source = "github"
+            self.auto = auto if isinstance(auto, bool) else False
         self.events = SimpleQueue()
         self.work_lock = Lock()      # 清理旧文件和下载不能同时动临时文件夹
         self.stop = Event()
@@ -79,6 +83,8 @@ class UpdateCard:
 
     def _download(self, source, cdk, info, stop):
         try:
+            if source == "mirror" and not update.MIRROR_ENABLED:
+                raise updater.UpdateError("当前分支仅支持从 GitHub 检查和下载更新")
             package = info[source]
             if source == "mirror":  # 下载地址几分钟就过期，点下载时重新取
                 try:
@@ -183,6 +189,8 @@ class UpdateCard:
         self.refresh()
 
     def choose_source(self, source):
+        if not update.MIRROR_ENABLED:
+            source = "github"
         if source == self.source:
             return
         self.source = source
@@ -190,13 +198,15 @@ class UpdateCard:
         self.check()  # 两个来源的下载包要分别确认
 
     def recheck(self):
-        if self.source == "mirror" and self.entry.get().strip() != self.cdk:
+        if update.MIRROR_ENABLED and self.source == "mirror" and self.entry.get().strip() != self.cdk:
             self.save_cdk()  # 粘贴了 CDK 但忘了点保存
         else:
             self.check()
 
     def missing(self):
         """有新版但当前来源下不了时，告诉玩家原因。"""
+        if not update.MIRROR_ENABLED:
+            return "暂时没能从 GitHub 取到安装包，请稍后重新检查，或点「打开发布页」手动下载。"
         if self.source == "github":
             return "暂时没能从 GitHub 取到安装包，请重新检查，或改用 Mirror酱。"
         if not self.cdk:
@@ -217,20 +227,27 @@ class UpdateCard:
         footer = tk.Frame(card, **background)
         footer.pack(side="bottom", fill="x")
         tk.Frame(footer, height=1, bg=C.BORDER).pack(fill="x", pady=(px(12), px(8)))
-        tk.Label(footer, text="更新来源", fg=C.TEXT, font=(FAMILY, 9, "bold"), **background).pack(anchor="w")
-        self.source_picker = Segmented(footer, SOURCES.items(), self.choose_source, self.source,
-                                       background=C.CARD_ELEVATED, shrink=True)
-        self.source_picker.pack(fill="x", pady=(px(4), 0))
+        self.source_picker = None
+        self.cdk_line = None
+        if update.MIRROR_ENABLED:
+            tk.Label(footer, text="更新来源", fg=C.TEXT, font=(FAMILY, 9, "bold"), **background).pack(anchor="w")
+            self.source_picker = Segmented(footer, SOURCES.items(), self.choose_source, self.source,
+                                           background=C.CARD_ELEVATED, shrink=True)
+            self.source_picker.pack(fill="x", pady=(px(4), 0))
+        else:
+            tk.Label(footer, text=f"更新来源：GitHub（{update.REPO}）", fg=C.TEXT,
+                     font=(FAMILY, 9, "bold"), **background).pack(anchor="w")
         self.hint = tk.Label(footer, fg=C.MUTED, font=small, justify="left", **background)
         self.hint.pack(anchor="w", pady=(px(4), 0))
-        line = self.cdk_line = tk.Frame(footer, **background)
-        Pill(line, lambda: webbrowser.open(update.MIRROR_PAGE), "获取 CDK", compact=True,
-             background=C.CARD_ELEVATED).pack(side="right", padx=(px(4), 0))
-        Pill(line, self.save_cdk, "保存", compact=True, background=C.CARD_ELEVATED).pack(side="right", padx=(px(6), 0))
-        self.entry = ttk.Entry(line, show="•", font=widgets.FONT)
-        self.entry.insert(0, self.cdk)
-        self.entry.bind("<Return>", lambda _: self.save_cdk())
-        self.entry.pack(side="left", fill="x", expand=True)
+        if update.MIRROR_ENABLED:
+            line = self.cdk_line = tk.Frame(footer, **background)
+            Pill(line, lambda: webbrowser.open(update.MIRROR_PAGE), "获取 CDK", compact=True,
+                 background=C.CARD_ELEVATED).pack(side="right", padx=(px(4), 0))
+            Pill(line, self.save_cdk, "保存", compact=True, background=C.CARD_ELEVATED).pack(side="right", padx=(px(6), 0))
+            self.entry = ttk.Entry(line, show="•", font=widgets.FONT)
+            self.entry.insert(0, self.cdk)
+            self.entry.bind("<Return>", lambda _: self.save_cdk())
+            self.entry.pack(side="left", fill="x", expand=True)
         self.auto_pill = Pill(footer, self.toggle_auto, compact=True, background=C.CARD_ELEVATED)
         self.auto_pill.pack(anchor="w", pady=(px(8), 0))
         self.actions = tk.Frame(card, **background)
@@ -261,12 +278,15 @@ class UpdateCard:
                  background=C.CARD_ELEVATED).pack(side="left", padx=(0, px(6)))
 
         # 检查、下载途中不能换来源，否则结果对不上。
-        self.source_picker.disabled_keys = set() if self.state == "idle" else set(SOURCES) - {self.source}
-        self.source_picker.set(self.source)
-        self.hint.configure(text=HINTS[self.source])
-        self.cdk_line.pack_forget()
-        if self.source == "mirror":
-            self.cdk_line.pack(fill="x", pady=(px(4), 0), before=self.auto_pill)
+        if self.source_picker is not None:
+            self.source_picker.disabled_keys = set() if self.state == "idle" else set(SOURCES) - {self.source}
+            self.source_picker.set(self.source)
+            self.hint.configure(text=HINTS[self.source])
+            self.cdk_line.pack_forget()
+            if self.source == "mirror":
+                self.cdk_line.pack(fill="x", pady=(px(4), 0), before=self.auto_pill)
+        else:
+            self.hint.configure(text=f"直接从 GitHub（{update.REPO}）检查并获取更新。")
         if self.state == "ready":
             button("安装并重启", self.install)
         elif self.state == "downloading":

@@ -128,6 +128,7 @@ class ForkVersionAndUpdateTests(unittest.TestCase):
         self.assertEqual(fork_version.APP_VERSION, f"{fork_version.UPSTREAM_VERSION}.{fork_version.FORK_REV}")
         self.assertEqual(update.REPO, "weiboipad/APbetterMap")
         self.assertEqual(update.UPSTREAM_REPO, "KaCarl19/APbetterMap")
+        self.assertFalse(update.MIRROR_ENABLED)
 
         self.assertEqual(update.parse_version("v1.8.1"), (1, 8, 1, 0))
         self.assertEqual(update.parse_version("v1.8.1.2"), (1, 8, 1, 2))

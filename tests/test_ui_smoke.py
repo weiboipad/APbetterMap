@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from app import LiveWorker
-from bsm import config, mapdata, migrate, overlay, ui, widgets
+from bsm import config, mapdata, migrate, overlay, ui, update, widgets
 from bsm.locator import Fix
 from bsm.poi import POIIndex, Point
 from bsm.store import ROUTE_LIMIT_NOTICE, UserStore
@@ -237,12 +237,32 @@ class UISmokeTests(unittest.TestCase):
         window.undo_catch()
         self.assertFalse(window.sweep.today_catches())
 
+    def test_update_card_fork_github_only_mode(self):
+        window, card = self.win, self.win.update_card
+        info = {"tag": "v99.0.0", "page": f"https://github.com/{update.REPO}/releases/tag/v99.0.0",
+                "notes": "**v99.0.0 更新**\n- 新内容", "problem": "", "mirror": None,
+                "github": {"url": f"https://github.com/{update.REPO}/releases/download/v99.0.0/x.zip",
+                           "sha256": "0" * 64, "size": 1}}
+        card.kind = "zip"
+        with patch.object(card, "run") as run:
+            card.startup()
+            self.assertEqual(card.state, "checking")
+            card.events.put(("checked", (info, True)))
+            card.poll()
+            self.assertIn("v99.0.0", window.update_link.cget("text"))
+            card.open()
+            self.assertIsNone(card.source_picker)
+            self.assertIsNone(card.cdk_line)
+            self.assertIn(update.REPO, card.hint.cget("text"))
+            self.click(card.card, "立即更新")
+            self.assertEqual((card.state, run.call_args.args[2]), ("downloading", "github"))
+
     def test_update_card_download_flow(self):
         window, card = self.win, self.win.update_card
         info = {"tag": "v99.0.0", "page": "https://github.com/x", "notes": "**v99.0.0 更新**\n- 新内容", "problem": "",
                 "mirror": None, "github": {"url": "https://github.com/x", "sha256": "0" * 64, "size": 1}}
         card.kind = "zip"
-        with patch.object(card, "run") as run:
+        with patch.object(update, "MIRROR_ENABLED", True), patch.object(card, "run") as run:
             card.startup()
             self.assertEqual(card.state, "checking")
             card.events.put(("checked", (info, True)))
@@ -290,7 +310,7 @@ class UISmokeTests(unittest.TestCase):
             card.poll()
 
         card.kind = "zip"
-        with patch.object(card, "run") as run:
+        with patch.object(update, "MIRROR_ENABLED", True), patch.object(card, "run") as run:
             card.open()
             checked(True)
             self.assertEqual(card.state, "idle")  # 默认只提示，不自动下载
